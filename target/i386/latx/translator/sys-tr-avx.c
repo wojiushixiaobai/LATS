@@ -2253,19 +2253,19 @@ static bool avx_scalar_fast_emit(IR1_INST *insn, unsigned kind, bool qword,
     }
 
     AvxOperand m = avx_load(insn, merge, false, false);
-    AvxOperand s = avx_load(insn, src, false, false);
+    IR2_OPND s = latxs_load_freg_from_ir1_1(src, false);
     IR2_OPND value = latxs_ra_alloc_ftemp();
     IR2_OPND save = latxs_ra_alloc_itemp();
 
     avx_fast_gate(fail);
     avx_fast_class_gate(&m.low, dbl, 0x157, fail);
-    avx_fast_class_gate(&s.low, dbl, 0x157, fail);
+    avx_fast_class_gate(&s, dbl, 0x157, fail);
     latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &save, &latxs_fcsr1_ir2_opnd);
     latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd, &la_zero);
     if (unary) {
-        latxs_append_ir2_opnd2(op, &value, &s.low);
+        latxs_append_ir2_opnd2(op, &value, &s);
     } else {
-        latxs_append_ir2_opnd3(op, &value, &m.low, &s.low);
+        latxs_append_ir2_opnd3(op, &value, &m.low, &s);
     }
     latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd, &save);
     latxs_ra_free_temp(&save);
@@ -2379,7 +2379,7 @@ static bool avx_convert_fast_emit(IR1_INST *insn, unsigned kind, bool qword,
         avx_fast_write_scalar(insn, ir1_get_opnd(insn, 1), &value, dbl);
     } else if (gpr_dest) {
         IR1_OPND *src = ir1_get_opnd(insn, 1);
-        AvxOperand s = avx_load(insn, src, false, false);
+        IR2_OPND s = latxs_load_freg_from_ir1_1(src, false);
         IR2_OPND conv = latxs_ra_alloc_ftemp();
         IR2_OPND g = latxs_ra_alloc_itemp();
         IR2_OPND save = latxs_ra_alloc_itemp();
@@ -2390,14 +2390,14 @@ static bool avx_convert_fast_emit(IR1_INST *insn, unsigned kind, bool qword,
             target_bits == 64 ? UINT64_C(0xc3e0000000000000) :
                                 UINT64_C(0xc1e0000000000000));
 
-        avx_fast_class_gate(&s.low, srcdbl, 0x157, fail);
+        avx_fast_class_gate(&s, srcdbl, 0x157, fail);
         /* -bound < x < bound (strict) keeps truncation inside the target. */
         latxs_append_ir2_opnd3i(srcdbl ? LISA_FCMP_COND_D : LISA_FCMP_COND_S,
-                                &latxs_fcc0_ir2_opnd, &s.low, &bound,
+                                &latxs_fcc0_ir2_opnd, &s, &bound,
                                 FCMP_COND_CLT);
         latxs_append_ir2_opnd2(LISA_BCEQZ, &latxs_fcc0_ir2_opnd, fail);
         latxs_append_ir2_opnd3i(srcdbl ? LISA_FCMP_COND_D : LISA_FCMP_COND_S,
-                                &latxs_fcc0_ir2_opnd, &neg, &s.low,
+                                &latxs_fcc0_ir2_opnd, &neg, &s,
                                 FCMP_COND_CLT);
         latxs_append_ir2_opnd2(LISA_BCEQZ, &latxs_fcc0_ir2_opnd, fail);
         latxs_ra_free_temp(&bound);
@@ -2405,7 +2405,7 @@ static bool avx_convert_fast_emit(IR1_INST *insn, unsigned kind, bool qword,
         latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &save, &latxs_fcsr1_ir2_opnd);
         latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd,
                                &la_zero);
-        latxs_append_ir2_opnd2(op, &conv, &s.low);
+        latxs_append_ir2_opnd2(op, &conv, &s);
         latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd,
                                &save);
         latxs_ra_free_temp(&save);
@@ -2416,15 +2416,15 @@ static bool avx_convert_fast_emit(IR1_INST *insn, unsigned kind, bool qword,
         latxs_ra_free_temp(&g);
     } else {
         IR1_OPND *src = ir1_get_opnd(insn, 2);
-        AvxOperand s = avx_load(insn, src, false, false);
+        IR2_OPND s = latxs_load_freg_from_ir1_1(src, false);
         IR2_OPND value = latxs_ra_alloc_ftemp();
         IR2_OPND save = latxs_ra_alloc_itemp();
 
-        avx_fast_class_gate(&s.low, srcdbl, 0x157, fail);
+        avx_fast_class_gate(&s, srcdbl, 0x157, fail);
         latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &save, &latxs_fcsr1_ir2_opnd);
         latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd,
                                &la_zero);
-        latxs_append_ir2_opnd2(op, &value, &s.low);
+        latxs_append_ir2_opnd2(op, &value, &s);
         latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd,
                                &save);
         latxs_ra_free_temp(&save);
@@ -3117,6 +3117,7 @@ static bool avx_translate_scalar_fma(IR1_INST *insn)
 
 #endif
 
+
 bool latxs_translate_avx(IR1_INST *insn)
 {
 #if defined(CONFIG_SOFTMMU) && !defined(CONFIG_LATX_TCG_MODE)
@@ -3205,7 +3206,9 @@ bool latxs_translate_avx(IR1_INST *insn)
             avx_move(insn, dst, ir1_opnd_size(dst) == 256, aligned);
         }
         return true;
-    case X86_INS_VMOVNTDQ: {
+    case X86_INS_VMOVNTDQ:
+    case X86_INS_VMOVNTPS:
+    case X86_INS_VMOVNTPD: {
         /* VEX.128/VEX.256 non-temporal store.  IR2 has no NT-store
          * semantics, so this is implemented as a plain aligned vector
          * store (same path as VMOVAPD/VMOVDQA), which is functionally
@@ -3430,6 +3433,7 @@ bool latxs_translate_avx(IR1_INST *insn)
         return true;
     case X86_INS_VPGATHERDD:
     case X86_INS_VPGATHERDQ:
+    case X86_INS_VGATHERDPS:
         if (!avx_unavailable(insn, true)) {
             avx_gather_dword_indices(insn, opcode == X86_INS_VPGATHERDQ);
         }
