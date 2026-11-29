@@ -161,6 +161,7 @@ void latxs_sys_simd_register_ir1(void)
     latxs_register_ir1(X86_INS_MINSS);
 
     latxs_register_ir1(X86_INS_MOVNTDQ);
+    latxs_register_ir1(X86_INS_VMOVNTDQ);
     latxs_register_ir1(X86_INS_MOVNTPD);
     latxs_register_ir1(X86_INS_MOVNTPS);
     latxs_register_ir1(X86_INS_MOVNTQ);
