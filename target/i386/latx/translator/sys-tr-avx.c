@@ -144,6 +144,7 @@ static bool avx_reserved_vvvv(IR1_INST *insn)
     case X86_INS_VMOVAPS:
     case X86_INS_VMOVDQA:
     case X86_INS_VMOVDQU:
+    case X86_INS_VMOVNTDQ:
     case X86_INS_VMOVUPD:
     case X86_INS_VMOVUPS:
     case X86_INS_VLDDQU:
@@ -477,6 +478,147 @@ static void avx_test(IR1_INST *insn, bool ymm)
     latxs_append_ir2_opnd2i(LISA_SLLI_D, &flags, &flags, 6);
     latxs_append_ir2_opnd3(LISA_OR, &flags, &flags, &sign);
     latxs_append_ir2_opnd1i(LISA_X86MTFLAG, &flags, 0x3f);
+}
+
+/*
+ * VEX.128/VEX.256 VSIB gather (VPGATHERDD/VPGATHERDQ).
+ *
+ * IR2 has no indexed-gather opcode, so the elements are gathered one by one
+ * with the normal soft-MMU scalar load path.  The destination and the mask
+ * register are updated after every completed element so that a page fault
+ * leaves the architecturally specified partial state behind; a retry of the
+ * instruction then finishes the remaining elements.
+ *
+ * The VSIB index is a vector register and must not be read through the GPR
+ * operand helpers.  Capstone reports VPGATHERDD with a 256-bit index only for
+ * the 256-bit form; VPGATHERDQ always uses dword indices in an XMM register,
+ * and its 256-bit form takes the upper two indices from the upper dword lanes
+ * of that same register.
+ */
+static void avx_gather_dword_indices(IR1_INST *insn, bool qword)
+{
+    IR1_OPND *dst = ir1_get_opnd(insn, 0);
+    IR1_OPND *mem = ir1_get_opnd(insn, 1);
+    IR1_OPND *mask = ir1_get_opnd(insn, 2);
+    bool ymm = ir1_opnd_size(dst) == 256;
+    bool wide_index = ymm && !qword;
+    int first_index = wide_index ? X86_REG_YMM0 : X86_REG_XMM0;
+    int index = (int)mem->mem.index - first_index;
+    int dest = ir1_opnd_base_reg_num(dst);
+    int mask_reg = ir1_opnd_base_reg_num(mask);
+    int addr_size = latxs_ir1_addr_size(insn);
+    int scale_shift = (insn->info->detail->x86.sib >> 6) & 3;
+    int lanes_per_half = qword ? 2 : 4;
+    TRANSLATION_DATA *td = lsenv->tr_data;
+
+    /* Destination, mask and VSIB index must all be distinct registers. */
+    if (index < 0 || index >= (td->sys.code64 ? 16 : 8) ||
+        index == dest || index == mask_reg || dest == mask_reg ||
+        addr_size == 2) {
+        latxs_tr_gen_excp_illegal_op(insn, 1);
+        return;
+    }
+
+    IR2_OPND base = latxs_ra_alloc_itemp();
+    IR2_OPND addr = latxs_ra_alloc_itemp();
+    IR2_OPND value = latxs_ra_alloc_itemp();
+    int base_reg = ir1_opnd_base_reg_num(mem);
+    int seg = ir1_opnd_has_seg(mem) ? ir1_opnd_get_seg_index(mem) :
+              (base_reg == ebp_index || base_reg == esp_index ? ss_index :
+                                                               ds_index);
+    bool add_seg = td->sys.code64 ? seg == fs_index || seg == gs_index :
+                   td->sys.addseg || ir1_opnd_has_seg(mem);
+    IR2_OPND seg_base = latxs_zero_ir2_opnd;
+
+    /* ea = disp + [base], the scaled VSIB index is added per element. */
+    latxs_load_imm64_to_ir2(&base, ir1_opnd_simm(mem));
+    if (base_reg >= 0) {
+        IR2_OPND gpr = latxs_ra_alloc_gpr(base_reg);
+
+        latxs_append_ir2_opnd3(LISA_ADD_D, &base, &base, &gpr);
+    }
+    if (add_seg) {
+        seg_base = latxs_ra_alloc_itemp();
+        latxs_append_ir2_opnd2i(LISA_LD_D, &seg_base, &latxs_env_ir2_opnd,
+                                lsenv_offset_of_seg_base(lsenv, seg));
+    }
+
+    AvxOperand data = avx_load(insn, dst, ymm, false);
+    AvxOperand masks = avx_load(insn, mask, ymm, false);
+    AvxOperand indices = { .low = latxs_ra_alloc_xmm(index) };
+
+    if (wide_index) {
+        IR2_OPND high_base = avx_high_base();
+
+        indices.high = latxs_ra_alloc_ftemp();
+        latxs_append_ir2_opnd2i(LISA_VLD, &indices.high, &high_base,
+                                index * 16);
+        latxs_ra_free_temp(&high_base);
+    }
+
+    IR2_OPCODE pick = qword ? LISA_VPICKVE2GR_D : LISA_VPICKVE2GR_W;
+    IR2_OPCODE insert = qword ? LISA_VINSGR2VR_D : LISA_VINSGR2VR_W;
+    IR2_OPCODE load = qword ? LISA_LD_D : LISA_LD_WU;
+
+    for (int half = 0; half < (ymm ? 2 : 1); half++) {
+        IR2_OPND *result = half ? &data.high : &data.low;
+        IR2_OPND *lane_mask = half ? &masks.high : &masks.low;
+        IR2_OPND *lane_indices = half && wide_index ? &indices.high :
+                                                      &indices.low;
+        int index_offset = half && qword ? lanes_per_half : 0;
+
+        for (int lane = 0; lane < lanes_per_half; lane++) {
+            IR2_OPND no_load = latxs_ir2_opnd_new_label();
+
+            /* An element is gathered when the MSB of its mask element is
+             * set.  Every processed element is cleared in the mask register,
+             * but the faulting element and the ones after it keep their
+             * original mask value so that a fault can be resumed. */
+            latxs_append_ir2_opnd2i(pick, &value, lane_mask, lane);
+            latxs_append_ir2_opnd3(LISA_BGE, &value, &la_zero, &no_load);
+            /* VPICKVE2GR.W sign-extends the 32-bit VSIB index. */
+            latxs_append_ir2_opnd2i(LISA_VPICKVE2GR_W, &addr, lane_indices,
+                                    index_offset + lane);
+            latxs_append_ir2_opnd2i(LISA_SLLI_D, &addr, &addr, scale_shift);
+            latxs_append_ir2_opnd3(LISA_ADD_D, &addr, &addr, &base);
+            if (td->sys.code64 && addr_size == 4) {
+                latxs_append_ir2_opnd2_(lisa_mov32z, &addr, &addr);
+            }
+            if (add_seg) {
+                latxs_append_ir2_opnd3(LISA_ADD_D, &addr, &addr, &seg_base);
+            }
+            if (!td->sys.code64) {
+                latxs_append_ir2_opnd2_(lisa_mov32z, &addr, &addr);
+            }
+            gen_ldst_softmmu_helper(load, &value, &addr, 0, 1);
+            latxs_append_ir2_opnd2i(insert, result, &value, lane);
+            latxs_append_ir2_opnd1(LISA_LABEL, &no_load);
+            latxs_append_ir2_opnd2i(insert, lane_mask, &la_zero, lane);
+            if (half) {
+                avx_write_high(dest, result);
+                avx_write_high(mask_reg, lane_mask);
+            }
+        }
+    }
+
+    /* VEX.128 clears the upper halves only once the instruction completes, so
+     * a faulting gather must not have modified them. */
+    if (!ymm) {
+        avx_write_high(dest, NULL);
+        avx_write_high(mask_reg, NULL);
+    }
+
+    if (wide_index) {
+        latxs_ra_free_temp(&indices.high);
+    }
+    if (ymm) {
+        latxs_ra_free_temp(&data.high);
+        latxs_ra_free_temp(&masks.high);
+    }
+    latxs_ra_free_temp(&seg_base);
+    latxs_ra_free_temp(&value);
+    latxs_ra_free_temp(&addr);
+    latxs_ra_free_temp(&base);
 }
 
 static void avx_masked_lane(IR2_OPND *data, IR2_OPND *mask, IR2_OPND *addr,
@@ -3063,6 +3205,18 @@ bool latxs_translate_avx(IR1_INST *insn)
             avx_move(insn, dst, ir1_opnd_size(dst) == 256, aligned);
         }
         return true;
+    case X86_INS_VMOVNTDQ: {
+        /* VEX.128/VEX.256 non-temporal store.  IR2 has no NT-store
+         * semantics, so this is implemented as a plain aligned vector
+         * store (same path as VMOVAPD/VMOVDQA), which is functionally
+         * correct for the data.  Both forms require AVX. */
+        IR1_OPND *dst = ir1_get_opnd(insn, 0);
+
+        if (!avx_unavailable(insn, false)) {
+            avx_move(insn, dst, ir1_opnd_size(dst) == 256, true);
+        }
+        return true;
+    }
     case X86_INS_VMOVD:
     case X86_INS_VMOVQ:
     case X86_INS_VMOVSS:
@@ -3272,6 +3426,12 @@ bool latxs_translate_avx(IR1_INST *insn)
             latxs_tr_gen_excp_illegal_op(insn, 1);
         } else if (!avx_unavailable(insn, false)) {
             avx_phminposuw(insn);
+        }
+        return true;
+    case X86_INS_VPGATHERDD:
+    case X86_INS_VPGATHERDQ:
+        if (!avx_unavailable(insn, true)) {
+            avx_gather_dword_indices(insn, opcode == X86_INS_VPGATHERDQ);
         }
         return true;
     case X86_INS_VPSADBW: {
