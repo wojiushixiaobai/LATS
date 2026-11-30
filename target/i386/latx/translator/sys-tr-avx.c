@@ -303,7 +303,24 @@ static void avx_mem_lane(IR2_OPND *vec, IR2_OPND *addr, int offset, bool load)
     latxs_ra_free_temp(&word);
 }
 
-static AvxOperand avx_load(IR1_INST *insn, IR1_OPND *op, bool ymm, bool aligned)
+/*
+ * avx-lasx-opt: hoist the ymm_high base address.
+ *
+ * avx_high_base() costs LU12I_W + ORI + ADD_D per call, and the old code
+ * paid it once per register operand (load) plus once per destination
+ * (store) -- 3-4 times per YMM instruction.  The *_base() variants below
+ * take an optional caller-owned base, computed once per instruction by
+ * the hot paths (avx_binary / avx_move / avx_fp_arithmetic /
+ * avx_fp_compare).  When base is NULL they behave exactly as before, so
+ * all other callers are unchanged.  The caller owns the base temp and
+ * must keep it live until its last use and then free it.  avx_binary /
+ * avx_move hold it across the whole instruction; avx_fp_arithmetic /
+ * avx_fp_compare hold it only across the operand loads (their flag /
+ * compare lanes already use every itemp, so the final store pays its
+ * own base as before).
+ */
+static AvxOperand avx_load_base(IR1_INST *insn, IR1_OPND *op, bool ymm,
+                                bool aligned, IR2_OPND *base)
 {
     AvxOperand value = { 0 };
 
@@ -322,23 +339,38 @@ static AvxOperand avx_load(IR1_INST *insn, IR1_OPND *op, bool ymm, bool aligned)
         value.low = latxs_ra_alloc_xmm(reg);
 
         if (ymm) {
-            IR2_OPND base = avx_high_base();
             value.high = latxs_ra_alloc_ftemp();
-            latxs_append_ir2_opnd2i(LISA_VLD, &value.high, &base, reg * 16);
-            latxs_ra_free_temp(&base);
+            if (base) {
+                latxs_append_ir2_opnd2i(LISA_VLD, &value.high, base,
+                                        reg * 16);
+            } else {
+                IR2_OPND own_base = avx_high_base();
+                latxs_append_ir2_opnd2i(LISA_VLD, &value.high, &own_base,
+                                        reg * 16);
+                latxs_ra_free_temp(&own_base);
+            }
         }
     }
     return value;
 }
 
+static AvxOperand avx_load(IR1_INST *insn, IR1_OPND *op, bool ymm, bool aligned)
+{
+    return avx_load_base(insn, op, ymm, aligned, NULL);
+}
+
 /* A VEX.128 register destination clears its corresponding upper half. */
-static void avx_write_high(int reg, IR2_OPND *value)
+static void avx_write_high_base(int reg, IR2_OPND *value, IR2_OPND *base)
 {
     if (value) {
-        IR2_OPND base = avx_high_base();
+        if (base) {
+            latxs_append_ir2_opnd2i(LISA_VST, value, base, reg * 16);
+        } else {
+            IR2_OPND own_base = avx_high_base();
 
-        latxs_append_ir2_opnd2i(LISA_VST, value, &base, reg * 16);
-        latxs_ra_free_temp(&base);
+            latxs_append_ir2_opnd2i(LISA_VST, value, &own_base, reg * 16);
+            latxs_ra_free_temp(&own_base);
+        }
     } else {
         unsigned offset = offsetof(CPUX86State, ymm_high) + reg * 16;
 
@@ -351,9 +383,27 @@ static void avx_write_high(int reg, IR2_OPND *value)
     }
 }
 
+static void avx_write_high(int reg, IR2_OPND *value)
+{
+    avx_write_high_base(reg, value, NULL);
+}
+
 static void avx_move(IR1_INST *insn, IR1_OPND *dst, bool ymm, bool aligned)
 {
-    AvxOperand value = avx_load(insn, ir1_get_opnd(insn, 1), ymm, aligned);
+    /* Hoist the ymm_high base: one LU12I_W + ORI + ADD_D instead of one
+     * per register load plus one per destination store.  A register
+     * source needs it only for the high-half VLD, a register destination
+     * only for the high-half VST; a memory-only move needs none. */
+    IR2_OPND high_base = { 0 };
+    IR2_OPND *base = NULL;
+
+    if (ymm && (!ir1_opnd_is_mem(dst) ||
+                 !ir1_opnd_is_mem(ir1_get_opnd(insn, 1)))) {
+        high_base = avx_high_base();
+        base = &high_base;
+    }
+    AvxOperand value = avx_load_base(insn, ir1_get_opnd(insn, 1), ymm,
+                                     aligned, base);
 
     if (ir1_opnd_is_mem(dst)) {
         IR2_OPND addr = avx_addr(insn, dst, aligned ? (ymm ? 32 : 16) : 0);
@@ -367,7 +417,10 @@ static void avx_move(IR1_INST *insn, IR1_OPND *dst, bool ymm, bool aligned)
         IR2_OPND low = latxs_ra_alloc_xmm(reg);
 
         avx_copy(&low, &value.low);
-        avx_write_high(reg, ymm ? &value.high : NULL);
+        avx_write_high_base(reg, ymm ? &value.high : NULL, base);
+    }
+    if (base) {
+        latxs_ra_free_temp(&high_base);
     }
 }
 
@@ -837,8 +890,29 @@ static bool avx_reverse_sources(IR2_OPCODE op)
 
 static void avx_binary(IR1_INST *insn, IR1_OPND *dst, bool ymm, IR2_OPCODE op)
 {
-    AvxOperand left = avx_load(insn, ir1_get_opnd(insn, 1), ymm, false);
-    AvxOperand right = avx_load(insn, ir1_get_opnd(insn, 2), ymm, false);
+    /* One ymm_high base per instruction (was 3x LU12I_W + ORI + ADD_D:
+     * two register loads plus the destination store).  Also load a
+     * register operand only once when both sources are the same YMM
+     * register (e.g. VPADDQ ymm0, ymm0, ymm0): the shared high temp is
+     * read-only for the right operand and is written in place for the
+     * left, so x OP x stays correct in both lanes. */
+    IR1_OPND *src1 = ir1_get_opnd(insn, 1);
+    IR1_OPND *src2 = ir1_get_opnd(insn, 2);
+    IR2_OPND high_base = { 0 };
+    IR2_OPND *base = NULL;
+
+    if (ymm && (!ir1_opnd_is_mem(src1) || !ir1_opnd_is_mem(src2))) {
+        high_base = avx_high_base();
+        base = &high_base;
+    }
+    AvxOperand left = avx_load_base(insn, src1, ymm, false, base);
+    AvxOperand right;
+    if (ymm && !ir1_opnd_is_mem(src1) && !ir1_opnd_is_mem(src2) &&
+        ir1_opnd_base_reg_num(src1) == ir1_opnd_base_reg_num(src2)) {
+        right = left;
+    } else {
+        right = avx_load_base(insn, src2, ymm, false, base);
+    }
     int reg = ir1_opnd_base_reg_num(dst);
     IR2_OPND low = latxs_ra_alloc_xmm(reg);
 
@@ -852,7 +926,10 @@ static void avx_binary(IR1_INST *insn, IR1_OPND *dst, bool ymm, IR2_OPCODE op)
     if (ymm) {
         latxs_append_ir2_opnd3(op, &left.high, &left.high, &right.high);
     }
-    avx_write_high(reg, ymm ? &left.high : NULL);
+    avx_write_high_base(reg, ymm ? &left.high : NULL, base);
+    if (base) {
+        latxs_ra_free_temp(&high_base);
+    }
 }
 
 static void avx_madd_words_lane(IR2_OPND *dst, IR2_OPND *a, IR2_OPND *b)
@@ -1112,8 +1189,28 @@ static void avx_fp_compare_lane(IR2_OPND *dst, IR2_OPND *left, IR2_OPND *right,
 static void avx_fp_compare(IR1_INST *insn, bool ymm, bool qword,
                            const AvxFloatCompare *predicate, bool select)
 {
-    AvxOperand a = avx_load(insn, ir1_get_opnd(insn, 1), ymm, false);
-    AvxOperand b = avx_load(insn, ir1_get_opnd(insn, 2), ymm, false);
+    /* Share one ymm_high base for the two operand loads.  The base is
+     * freed before the compare lanes run: avx_fp_compare_lane /
+     * avx_fp_prepare already use every itemp (mxcsr, daz, raised,
+     * enables, fcsr, check = 6), so holding the base across the lanes
+     * would run out of itemps.  The final store still pays its own
+     * base, as before -- this saves one base (LU12I_W + ORI + ADD_D)
+     * per YMM compare. */
+    IR2_OPND high_base = { 0 };
+    IR2_OPND *base = NULL;
+
+    if (ymm && (!ir1_opnd_is_mem(ir1_get_opnd(insn, 1)) ||
+                 !ir1_opnd_is_mem(ir1_get_opnd(insn, 2)))) {
+        high_base = avx_high_base();
+        base = &high_base;
+    }
+    AvxOperand a = avx_load_base(insn, ir1_get_opnd(insn, 1), ymm, false,
+                                 base);
+    AvxOperand b = avx_load_base(insn, ir1_get_opnd(insn, 2), ymm, false,
+                                 base);
+    if (base) {
+        latxs_ra_free_temp(&high_base);
+    }
     IR2_OPND result = latxs_ra_alloc_ftemp();
     IR2_OPND mxcsr = latxs_ra_alloc_itemp();
     IR2_OPND daz = latxs_ra_alloc_itemp();
@@ -1211,6 +1308,32 @@ static void avx_fp_check_class(IR2_OPND *value, IR2_OPND *mask,
     latxs_append_ir2_opnd2(LISA_BCNEZ, &latxs_fcc0_ir2_opnd, slow);
 }
 
+/*
+ * avx-lasx-opt: one wide class check instead of two per-half checks.
+ * Only used for YMM input operands in avx_fp_arithmetic, when LASX is
+ * enabled.  The caller must have loaded the class mask with XVLDI
+ * (LISA_XVLDI, same immediate as VLDI) so the mask pattern covers all
+ * 256 bits; the split result checks below still use VLDI.  Cost per
+ * operand: 2 (build wide in work) + 4 (XVFCLASS/XVAND/XVSETNEZ/BCNEZ)
+ * = 6 host instructions, vs 2 x 4 = 8 for the split checks.  The wide
+ * value is built in the caller's scratch `work` itself -- a separate
+ * ftemp would overflow the ftemp pool for three-operand YMM FMA with
+ * a memory operand, which already uses all 7 ftemps (see the f8 mask
+ * comment in avx_fp_arithmetic).
+ */
+static void avx_fp_check_class_wide(AvxOperand *operand, IR2_OPND *mask,
+                                    IR2_OPND *work, IR2_OPND *slow,
+                                    bool qword)
+{
+    avx_copy(work, &operand->low);
+    latxs_append_ir2_opnd2i(LISA_XVPERMI_Q, work, &operand->high, 0x02);
+    latxs_append_ir2_opnd2(qword ? LISA_XVFCLASS_D : LISA_XVFCLASS_S,
+                           work, work);
+    latxs_append_ir2_opnd3(LISA_XVAND_V, work, work, mask);
+    latxs_append_ir2_opnd2(LISA_XVSETNEZ_V, &latxs_fcc0_ir2_opnd, work);
+    latxs_append_ir2_opnd2(LISA_BCNEZ, &latxs_fcc0_ir2_opnd, slow);
+}
+
 static void avx_fp_emit(IR2_OPND *out, IR2_OPND *a, IR2_OPND *b, IR2_OPND *c,
                         const AvxFpArithmetic *arith)
 {
@@ -1305,9 +1428,50 @@ static void avx_fp_arithmetic(IR1_INST *insn, const AvxFpArithmetic *arith)
                                     binary_operands;
     IR2_OPND slow = latxs_ir2_opnd_new_label();
     IR2_OPND commit = latxs_ir2_opnd_new_label();
+    bool input_dup[3] = { false, false, false };
 
-    for (unsigned i = 0; i < count; i++) {
-        inputs[i] = avx_load(insn, ir1_get_opnd(insn, order[i]), ymm, false);
+    /* Share one ymm_high base for the operand loads (freed before the
+     * MXCSR / flag temps are allocated, for the same itemp-pressure
+     * reason as avx_fp_compare).  FMA often repeats a register -- the
+     * destination is also an operand -- so load a repeated register
+     * once and reuse it: the inputs are read-only in the fast path,
+     * and the slow path stores the same value into each operand slot,
+     * which is exactly what the helper expects. */
+    {
+        IR2_OPND high_base = { 0 };
+        IR2_OPND *base = NULL;
+
+        if (ymm) {
+            for (unsigned i = 0; i < count; i++) {
+                if (!ir1_opnd_is_mem(ir1_get_opnd(insn, order[i]))) {
+                    high_base = avx_high_base();
+                    base = &high_base;
+                    break;
+                }
+            }
+        }
+        for (unsigned i = 0; i < count; i++) {
+            IR1_OPND *op = ir1_get_opnd(insn, order[i]);
+
+            if (ymm && !ir1_opnd_is_mem(op)) {
+                for (unsigned j = 0; j < i; j++) {
+                    IR1_OPND *prev = ir1_get_opnd(insn, order[j]);
+                    if (!input_dup[j] && !ir1_opnd_is_mem(prev) &&
+                        ir1_opnd_base_reg_num(prev) ==
+                            ir1_opnd_base_reg_num(op)) {
+                        inputs[i] = inputs[j];
+                        input_dup[i] = true;
+                        break;
+                    }
+                }
+            }
+            if (!input_dup[i]) {
+                inputs[i] = avx_load_base(insn, op, ymm, false, base);
+            }
+        }
+        if (base) {
+            latxs_ra_free_temp(&high_base);
+        }
     }
     if (ymm) {
         result.high = latxs_ra_alloc_ftemp();
@@ -1326,13 +1490,31 @@ static void avx_fp_arithmetic(IR1_INST *insn, const AvxFpArithmetic *arith)
                             offsetof(CPUX86State, mxcsr) / 4);
     latxs_append_ir2_opnd2ii(LISA_BSTRPICK_W, &state, &state, 14, 13);
     latxs_append_ir2_opnd2(LISA_BNEZ, &state, &slow);
-    latxs_append_ir2_opnd1i(LISA_VLDI, mask,
-                            VLDI_IMM_TYPE0(arith->qword ? 3 : 2, 0x157));
-    for (unsigned i = 0; i < count; i++) {
-        avx_fp_check_class(&inputs[i].low, mask, &work, &slow, arith->qword);
-        if (ymm) {
-            avx_fp_check_class(&inputs[i].high, mask, &work, &slow,
+    if (ymm && option_enable_lasx) {
+        /* Wide mask: XVLDI fills all 256 bits with the same lane
+         * pattern, so the single wide check below sees both halves. */
+        latxs_append_ir2_opnd1i(LISA_XVLDI, mask,
+                                VLDI_IMM_TYPE0(arith->qword ? 3 : 2,
+                                               0x157));
+        for (unsigned i = 0; i < count; i++) {
+            if (!input_dup[i]) {
+                avx_fp_check_class_wide(&inputs[i], mask, &work, &slow,
+                                        arith->qword);
+            }
+        }
+    } else {
+        latxs_append_ir2_opnd1i(LISA_VLDI, mask,
+                                VLDI_IMM_TYPE0(arith->qword ? 3 : 2, 0x157));
+        for (unsigned i = 0; i < count; i++) {
+            if (input_dup[i]) {
+                continue;
+            }
+            avx_fp_check_class(&inputs[i].low, mask, &work, &slow,
                                arith->qword);
+            if (ymm) {
+                avx_fp_check_class(&inputs[i].high, mask, &work, &slow,
+                                   arith->qword);
+            }
         }
     }
 
