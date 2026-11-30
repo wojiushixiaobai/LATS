@@ -520,6 +520,8 @@ bool latxs_translate_rdtscp(IR1_INST *pir1);
 bool latxs_translate_rdpmc(IR1_INST *pir1);
 bool latxs_translate_rdrand(IR1_INST *pir1);
 bool latxs_translate_avx(IR1_INST *pir1);
+void latxs_avx_before_ir1(IR1_INST *pir1);
+void latxs_avx_tb_end(void);
 void latxs_gen_pclmulqdq(IR2_OPND dest, IR2_OPND left, IR2_OPND right,
                          uint8_t ctrl);
 void latxs_gen_psadbw(IR2_OPND *dst, IR2_OPND *a, IR2_OPND *b);
