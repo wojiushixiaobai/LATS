@@ -304,6 +304,24 @@ typedef struct TRANSLATION_DATA {
 
     int simd_stat[16];
 
+    /*
+     * AVX persistent YMM high halves (option_avx_persistent_ymm), system
+     * mode only.  Translation-time state, discarded with the TB: bit i of
+     * avx_high_resident means the upper 128 bits of host vector register
+     * xmm(i) currently hold guest YMM i's high half; bit i of
+     * avx_high_dirty means that value is newer than env->ymm_high[i].
+     * Invariant: a dirty bit is never set without its resident bit, and
+     * env->ymm_high is synced (dirty == 0) at every IR1 boundary except
+     * between consecutive resident-capable AVX instructions, so helpers,
+     * exceptions and TB exits always observe architectural state.
+     * avx_high_armed is set only by the sys-translate TB loop, which is
+     * the loop that emits the matching boundary flushes; other
+     * translation loops (TU) never arm it and keep the split path.
+     */
+    uint16_t avx_high_resident;
+    uint16_t avx_high_dirty;
+    bool avx_high_armed;
+
     IR2_OPND jr_ra_label;
 
     void *host_addr[2];

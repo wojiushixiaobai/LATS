@@ -388,6 +388,226 @@ static void avx_write_high(int reg, IR2_OPND *value)
     avx_write_high_base(reg, value, NULL);
 }
 
+/*
+ * avx-persistent-ymm (v2 phase 1, first step): keep YMM high halves in
+ * the upper halves of the host XMM vector registers across consecutive
+ * instructions of a TB, instead of loading/storing env->ymm_high on
+ * every instruction.
+ *
+ * Scope of this step, deliberately narrow:
+ * - Only register-register YMM binary ops whose LSX opcode has a direct
+ *   LASX counterpart (avx_binary_lasx_op) run resident.  They cannot
+ *   fault, call a helper, or touch memory, so no synchronisation point
+ *   can be crossed while a high half is dirty in a register.
+ * - Everything else (memory operands, FP, compares, permutes, gathers,
+ *   VEX.128, any non-AVX instruction, TB end) first writes back the
+ *   dirty high halves and invalidates the resident state, then runs
+ *   the existing split path unchanged.  The flush is emitted by
+ *   latxs_avx_before_ir1() (called from the sys-translate TB loop
+ *   before every IR1), by latxs_translate_avx() itself, and by
+ *   latxs_avx_tb_end() (fall-through TB exit).
+ * - The resident state lives in TRANSLATION_DATA and is armed only by
+ *   the sys-translate loop; translation loops without the boundary
+ *   hooks (TU) never arm it and always take the split path.
+ * - env layout is unchanged (design scheme A): loading a high half is
+ *   VLD + XVPERMI_Q into the register, writing it back is XVPERMI_D +
+ *   VST, both paid once per TB run of resident ops, not per op.
+ */
+static bool avx_reverse_sources(IR2_OPCODE op);
+
+static IR2_OPCODE avx_binary_lasx_op(IR2_OPCODE op)
+{
+    switch (op) {
+    case LISA_VAND_V: return LISA_XVAND_V;
+    case LISA_VANDN_V: return LISA_XVANDN_V;
+    case LISA_VOR_V: return LISA_XVOR_V;
+    case LISA_VXOR_V: return LISA_XVXOR_V;
+    case LISA_VADD_B: return LISA_XVADD_B;
+    case LISA_VADD_H: return LISA_XVADD_H;
+    case LISA_VADD_W: return LISA_XVADD_W;
+    case LISA_VADD_D: return LISA_XVADD_D;
+    case LISA_VSUB_B: return LISA_XVSUB_B;
+    case LISA_VSUB_H: return LISA_XVSUB_H;
+    case LISA_VSUB_W: return LISA_XVSUB_W;
+    case LISA_VSUB_D: return LISA_XVSUB_D;
+    case LISA_VSADD_B: return LISA_XVSADD_B;
+    case LISA_VSADD_H: return LISA_XVSADD_H;
+    case LISA_VSADD_BU: return LISA_XVSADD_BU;
+    case LISA_VSADD_HU: return LISA_XVSADD_HU;
+    case LISA_VSSUB_B: return LISA_XVSSUB_B;
+    case LISA_VSSUB_H: return LISA_XVSSUB_H;
+    case LISA_VSSUB_BU: return LISA_XVSSUB_BU;
+    case LISA_VSSUB_HU: return LISA_XVSSUB_HU;
+    case LISA_VAVGR_BU: return LISA_XVAVGR_BU;
+    case LISA_VAVGR_HU: return LISA_XVAVGR_HU;
+    case LISA_VMUL_H: return LISA_XVMUL_H;
+    case LISA_VMUL_W: return LISA_XVMUL_W;
+    case LISA_VMUH_H: return LISA_XVMUH_H;
+    case LISA_VMUH_HU: return LISA_XVMUH_HU;
+    case LISA_VMIN_B: return LISA_XVMIN_B;
+    case LISA_VMIN_H: return LISA_XVMIN_H;
+    case LISA_VMIN_W: return LISA_XVMIN_W;
+    case LISA_VMIN_BU: return LISA_XVMIN_BU;
+    case LISA_VMIN_HU: return LISA_XVMIN_HU;
+    case LISA_VMIN_WU: return LISA_XVMIN_WU;
+    case LISA_VMAX_B: return LISA_XVMAX_B;
+    case LISA_VMAX_H: return LISA_XVMAX_H;
+    case LISA_VMAX_W: return LISA_XVMAX_W;
+    case LISA_VMAX_BU: return LISA_XVMAX_BU;
+    case LISA_VMAX_HU: return LISA_XVMAX_HU;
+    case LISA_VMAX_WU: return LISA_XVMAX_WU;
+    case LISA_VSEQ_B: return LISA_XVSEQ_B;
+    case LISA_VSEQ_H: return LISA_XVSEQ_H;
+    case LISA_VSEQ_W: return LISA_XVSEQ_W;
+    case LISA_VSEQ_D: return LISA_XVSEQ_D;
+    case LISA_VSLT_B: return LISA_XVSLT_B;
+    case LISA_VSLT_H: return LISA_XVSLT_H;
+    case LISA_VSLT_W: return LISA_XVSLT_W;
+    case LISA_VSLT_D: return LISA_XVSLT_D;
+    default: return LISA_INVALID;
+    }
+}
+
+/*
+ * True when insn can run on the resident path.  Besides the shape
+ * checks, this replicates the avx_unavailable() conditions as a pure
+ * predicate: an instruction that would emit exception code instead of
+ * executing is not capable, so the boundary flush is emitted before
+ * that exception code, not after the resident ops it would strand.
+ */
+static bool avx_res_capable(IR1_INST *insn, IR2_OPCODE *xv_op)
+{
+    TRANSLATION_DATA *td = lsenv->tr_data;
+    const uint8_t *prefix = insn->info->detail->x86.opcode;
+
+    if (!option_avx_persistent_ymm || !option_enable_lasx ||
+        !td->avx_high_armed) {
+        return false;
+    }
+    if (prefix[0] != 0xc4 && prefix[0] != 0xc5) {
+        return false;
+    }
+    if (ir1_opnd_num(insn) != 3) {
+        return false;
+    }
+    const AvxBinaryOp *bin = &avx_binary_ops[ir1_opcode(insn)];
+    if (!bin->op) {
+        return false;
+    }
+    IR2_OPCODE xv = avx_binary_lasx_op(bin->op);
+    if (xv == LISA_INVALID) {
+        return false;
+    }
+    IR1_OPND *dst = ir1_get_opnd(insn, 0);
+    IR1_OPND *src1 = ir1_get_opnd(insn, 1);
+    IR1_OPND *src2 = ir1_get_opnd(insn, 2);
+    if (ir1_opnd_size(dst) != 256 || dst->type != X86_OP_REG ||
+        src1->type != X86_OP_REG || src2->type != X86_OP_REG) {
+        return false;
+    }
+    int dst_reg = ir1_opnd_base_reg_num(dst);
+    int src1_reg = ir1_opnd_base_reg_num(src1);
+    int src2_reg = ir1_opnd_base_reg_num(src2);
+    if (dst_reg < 0 || dst_reg >= 16 || src1_reg < 0 || src1_reg >= 16 ||
+        src2_reg < 0 || src2_reg >= 16) {
+        return false;
+    }
+    if (avx_reserved_vvvv(insn) ||
+        !(td->sys.cpuid_ext_features & CPUID_EXT_AVX) ||
+        !(td->sys.flags & HF_AVX_EN_MASK) || (td->sys.flags & HF_EM_MASK) ||
+        (td->sys.flags & HF_TS_MASK) ||
+        (bin->avx2_ymm &&
+         !(td->sys.cpuid_7_0_ebx_features & CPUID_7_0_EBX_AVX2))) {
+        return false;
+    }
+    if (xv_op) {
+        *xv_op = xv;
+    }
+    return true;
+}
+
+/* Load reg's high half from env->ymm_high into its host register. */
+static void avx_res_ensure(TRANSLATION_DATA *td, int reg, IR2_OPND *base)
+{
+    if (td->avx_high_resident & (1u << reg)) {
+        return;
+    }
+    IR2_OPND high = latxs_ra_alloc_ftemp();
+    IR2_OPND wide = latxs_ra_alloc_xmm(reg);
+
+    latxs_append_ir2_opnd2i(LISA_VLD, &high, base, reg * 16);
+    /* Same concat as avx_concat(): wide already holds the low half. */
+    latxs_append_ir2_opnd2i(LISA_XVPERMI_Q, &wide, &high, 0x02);
+    latxs_ra_free_temp(&high);
+    td->avx_high_resident |= (uint16_t)(1u << reg);
+}
+
+/* Write back every dirty resident high half; the values stay resident. */
+static void avx_res_flush_dirty(void)
+{
+    TRANSLATION_DATA *td = lsenv->tr_data;
+
+    if (!td->avx_high_dirty) {
+        return;
+    }
+    IR2_OPND base = avx_high_base();
+
+    for (int reg = 0; reg < 16; reg++) {
+        if (!(td->avx_high_dirty & (1u << reg))) {
+            continue;
+        }
+        IR2_OPND high = latxs_ra_alloc_ftemp();
+        IR2_OPND wide = latxs_ra_alloc_xmm(reg);
+
+        latxs_append_ir2_opnd2i(LISA_XVPERMI_D, &high, &wide, 0x0e);
+        latxs_append_ir2_opnd2i(LISA_VST, &high, &base, reg * 16);
+        latxs_ra_free_temp(&high);
+    }
+    latxs_ra_free_temp(&base);
+    td->avx_high_dirty = 0;
+}
+
+static void avx_res_flush_invalidate(void)
+{
+    TRANSLATION_DATA *td = lsenv->tr_data;
+
+    if (!td->avx_high_resident && !td->avx_high_dirty) {
+        return;
+    }
+    avx_res_flush_dirty();
+    td->avx_high_resident = 0;
+}
+
+static void avx_binary_resident(IR1_INST *insn, IR2_OPCODE op,
+                                IR2_OPCODE xv_op)
+{
+    TRANSLATION_DATA *td = lsenv->tr_data;
+    int dst_reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 0));
+    int src1_reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 1));
+    int src2_reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 2));
+
+    if (!(td->avx_high_resident & (1u << src1_reg)) ||
+        !(td->avx_high_resident & (1u << src2_reg))) {
+        IR2_OPND base = avx_high_base();
+
+        avx_res_ensure(td, src1_reg, &base);
+        avx_res_ensure(td, src2_reg, &base);
+        latxs_ra_free_temp(&base);
+    }
+    IR2_OPND left = latxs_ra_alloc_xmm(src1_reg);
+    IR2_OPND right = latxs_ra_alloc_xmm(src2_reg);
+    IR2_OPND dest = latxs_ra_alloc_xmm(dst_reg);
+
+    if (avx_reverse_sources(op)) {
+        IR2_OPND tmp = left;
+        left = right;
+        right = tmp;
+    }
+    latxs_append_ir2_opnd3(xv_op, &dest, &left, &right);
+    td->avx_high_resident |= (uint16_t)(1u << dst_reg);
+    td->avx_high_dirty |= (uint16_t)(1u << dst_reg);
+}
+
 static void avx_move(IR1_INST *insn, IR1_OPND *dst, bool ymm, bool aligned)
 {
     /* Hoist the ymm_high base: one LU12I_W + ORI + ADD_D instead of one
@@ -3300,11 +3520,58 @@ static bool avx_translate_scalar_fma(IR1_INST *insn)
 #endif
 
 
+/*
+ * Boundary hooks for the persistent-YMM state (see the comment above
+ * avx_binary_lasx_op).  latxs_avx_before_ir1 is called by the
+ * sys-translate TB loop before every IR1: it arms the resident state
+ * for that loop and syncs/invalidates it before any instruction that
+ * does not consume it in place.  latxs_avx_tb_end runs after the loop,
+ * before the TB exit code is generated.
+ */
+void latxs_avx_before_ir1(IR1_INST *pir1)
+{
+#if defined(CONFIG_SOFTMMU) && !defined(CONFIG_LATX_TCG_MODE)
+    TRANSLATION_DATA *td = lsenv->tr_data;
+
+    if (!option_avx_persistent_ymm || !option_enable_lasx) {
+        return;
+    }
+    td->avx_high_armed = true;
+    if (!td->avx_high_resident && !td->avx_high_dirty) {
+        return;
+    }
+    if (avx_res_capable(pir1, NULL)) {
+        return;
+    }
+    avx_res_flush_invalidate();
+#endif
+}
+
+void latxs_avx_tb_end(void)
+{
+#if defined(CONFIG_SOFTMMU) && !defined(CONFIG_LATX_TCG_MODE)
+    TRANSLATION_DATA *td = lsenv->tr_data;
+
+    avx_res_flush_invalidate();
+    td->avx_high_armed = false;
+#endif
+}
+
 bool latxs_translate_avx(IR1_INST *insn)
 {
 #if defined(CONFIG_SOFTMMU) && !defined(CONFIG_LATX_TCG_MODE)
     IR1_OPCODE opcode = ir1_opcode(insn);
     const uint8_t *prefix = insn->info->detail->x86.opcode;
+
+    /* A non-resident AVX instruction must observe synced high halves;
+     * flush before it emits anything (helper call, faulting access or
+     * exception code included).  No-op unless the state is active. */
+    IR2_OPCODE res_xv_op = LISA_INVALID;
+    bool res_capable = avx_res_capable(insn, &res_xv_op);
+
+    if (!res_capable) {
+        avx_res_flush_invalidate();
+    }
 
     if (prefix[0] != 0xc4 && prefix[0] != 0xc5) {
         return false;
@@ -3660,7 +3927,11 @@ bool latxs_translate_avx(IR1_INST *insn)
         IR1_OPND *dst = ir1_get_opnd(insn, 0);
         bool ymm = ir1_opnd_size(dst) == 256;
         if (!avx_unavailable(insn, ymm && bin->avx2_ymm)) {
-            avx_binary(insn, dst, ymm, bin->op);
+            if (res_capable) {
+                avx_binary_resident(insn, bin->op, res_xv_op);
+            } else {
+                avx_binary(insn, dst, ymm, bin->op);
+            }
         }
         return true;
     }

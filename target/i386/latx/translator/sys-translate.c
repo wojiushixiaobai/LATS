@@ -99,6 +99,9 @@ void latxs_tr_tb_init(TRANSLATION_DATA *td, TranslationBlock *tb)
 {
     td->curr_tb = tb;
     td->curr_ir1_inst = NULL;
+    td->avx_high_resident = 0;
+    td->avx_high_dirty = 0;
+    td->avx_high_armed = false;
     if (tb) {
         LATXS_RAS_TP_COLD_OFFSET(tb) = 0;
         LATXS_RAS_TP_COLD_INSNS(tb) = 0;
@@ -715,6 +718,11 @@ inline bool latxs_tr_ir2_generate(TranslationBlock *tb)
 #endif
 
         td->pc_next += latxs_ir1_inst_size(pir1);
+        /* Sync any dirty resident YMM high halves before an instruction
+         * that does not consume them in place (no-op for other TBs).
+         * Emitted before the SMC self-check so that even an SMC exit
+         * taken at this instruction observes synced high halves. */
+        latxs_avx_before_ir1(pir1);
         latxs_tr_gen_smc_inst_self_check(tb, pir1);
         bool clear_esp = latx_adjust_sp_before_translate(tb, pir1, i);
         bool translation_success = ir1_translate(pir1);
@@ -767,6 +775,10 @@ inline bool latxs_tr_ir2_generate(TranslationBlock *tb)
             break;
         }
     }
+
+    /* A TB may end right after a resident AVX instruction (fall-through
+     * exit): write back its dirty YMM high halves before the exit code. */
+    latxs_avx_tb_end();
 
     free_temp_reg(td);
 
