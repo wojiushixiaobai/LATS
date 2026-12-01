@@ -27,6 +27,7 @@
 
 #include "hamt-internal.h"
 #include "latx/include/latx-config.h"
+#include "latx/include/lsenv.h"
 #include "tcg/tcg-rrtrace.h"
 
 bool tcg_allowed;
@@ -61,7 +62,17 @@ void cpu_loop_exit(CPUState *cpu)
          */
         restore_prmd(cpu->cpu_index);
         loongarch_ertn();
+        /*
+         * The 'ertn' return path runs through the HAMT exception machinery
+         * and may overwrite the caller's spilled stack slots.  At -O0 the
+         * compiler reloads 'cpu'/'env' from those slots after the ertn, which
+         * turned the in_hamt_exception store below into a wild byte store
+         * (fatal KVM MMIO exit in dune mode).  Re-read the current CPU from
+         * the TLS lsenv instead of trusting anything spilled before the ertn.
+         */
+        env = lsenv->cpu_state;
         env->in_hamt_exception = false;
+        cpu = env_cpu(env);
     }
 #endif
     siglongjmp(cpu->jmp_env, 1);
