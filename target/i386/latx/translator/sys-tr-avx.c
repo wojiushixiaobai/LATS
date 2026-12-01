@@ -399,10 +399,16 @@ static void avx_write_high(int reg, IR2_OPND *value)
  *   LASX counterpart (avx_binary_lasx_op) run resident.  They cannot
  *   fault, call a helper, or touch memory, so no synchronisation point
  *   can be crossed while a high half is dirty in a register.
- * - Everything else (memory operands, FP, compares, permutes, gathers,
- *   VEX.128, any non-AVX instruction, TB end) first writes back the
- *   dirty high halves and invalidates the resident state, then runs
- *   the existing split path unchanged.  The flush is emitted by
+ * - Step 2 adds the plain FP binary ops (VADD/VSUB/VMUL/VDIV PS/PD,
+ *   register sources only) via avx_fp_arithmetic_resident(); an FP
+ *   instruction can reach a helper and raise #XM from its own slow
+ *   path, so it syncs env on that path and ends the dirty run on
+ *   both paths (see the comment there).
+ * - Everything else (memory operands, FMA, compares, permutes,
+ *   gathers, VEX.128, any non-AVX instruction, TB end) first writes
+ *   back the dirty high halves and invalidates the resident state,
+ *   then runs the existing split path unchanged.  The flush is
+ *   emitted by
  *   latxs_avx_before_ir1() (called from the sys-translate TB loop
  *   before every IR1), by latxs_translate_avx() itself, and by
  *   latxs_avx_tb_end() (fall-through TB exit).
@@ -542,18 +548,16 @@ static void avx_res_ensure(TRANSLATION_DATA *td, int reg, IR2_OPND *base)
     td->avx_high_resident |= (uint16_t)(1u << reg);
 }
 
-/* Write back every dirty resident high half; the values stay resident. */
-static void avx_res_flush_dirty(void)
+/* Emit writeback of the resident high halves selected by mask. */
+static void avx_res_emit_writeback(uint16_t mask)
 {
-    TRANSLATION_DATA *td = lsenv->tr_data;
-
-    if (!td->avx_high_dirty) {
+    if (!mask) {
         return;
     }
     IR2_OPND base = avx_high_base();
 
     for (int reg = 0; reg < 16; reg++) {
-        if (!(td->avx_high_dirty & (1u << reg))) {
+        if (!(mask & (1u << reg))) {
             continue;
         }
         IR2_OPND high = latxs_ra_alloc_ftemp();
@@ -564,6 +568,14 @@ static void avx_res_flush_dirty(void)
         latxs_ra_free_temp(&high);
     }
     latxs_ra_free_temp(&base);
+}
+
+/* Write back every dirty resident high half; the values stay resident. */
+static void avx_res_flush_dirty(void)
+{
+    TRANSLATION_DATA *td = lsenv->tr_data;
+
+    avx_res_emit_writeback(td->avx_high_dirty);
     td->avx_high_dirty = 0;
 }
 
@@ -1842,6 +1854,250 @@ static void avx_fp_arithmetic(IR1_INST *insn, const AvxFpArithmetic *arith)
 
     avx_copy(&low, &result.low);
     avx_write_high(reg, ymm ? &result.high : NULL);
+}
+
+/*
+ * avx-persistent-ymm, step 2: FP arithmetic on resident YMM operands.
+ *
+ * Only the plain binary ops (VADD/VSUB/VMUL/VDIV, PS/PD) with two
+ * register sources run resident; FMA keeps the split path (three
+ * operands, more gates), as do memory sources and VEX.128 forms.
+ * The generated code mirrors avx_fp_arithmetic check for check -- the
+ * same MXCSR rounding gate, the same input class gates, the same
+ * FCSR save / op / flags / restore ceremony, the same masked-check
+ * and MXCSR flag merge, the same NaN-result gate, and the same
+ * softfloat helper on the slow path -- with three structural
+ * differences forced by residency:
+ *
+ * - The wide operation writes a scratch register, never the
+ *   destination register: the post-op gates can still branch to the
+ *   slow path, which recomputes from the original inputs, so the
+ *   inputs must survive the fast path.  The split path gets this
+ *   from its separate result registers; here the scratch plays that
+ *   role and the commit copies it over the destination.
+ * - A resident FP instruction ends the dirty run on both paths.
+ *   The fast path writes back the pre-instruction dirty set plus
+ *   the destination; the slow path writes back the pre-instruction
+ *   dirty set before the helper call, so the helper and a possible
+ *   #XM raised by avx_fp_commit_flags observe a fully synced env,
+ *   then stores the result high half as well.  Both paths converge
+ *   with the same resident set and an empty dirty set.
+ * - The slow path reloads the resident high halves after the helper
+ *   call: nothing in the helper-call conventions promises that the
+ *   upper halves of the host vector registers survive a call, and
+ *   env is fully current at that point, so reloading is both safe
+ *   and cheap on a path taken only for special inputs/results.
+ */
+static IR2_OPCODE avx_fp_lasx_op(const AvxFpArithmetic *arith)
+{
+    switch (arith->host_op) {
+    case LISA_VFADD_S: return LISA_XVFADD_S;
+    case LISA_VFADD_D: return LISA_XVFADD_D;
+    case LISA_VFSUB_S: return LISA_XVFSUB_S;
+    case LISA_VFSUB_D: return LISA_XVFSUB_D;
+    case LISA_VFMUL_S: return LISA_XVFMUL_S;
+    case LISA_VFMUL_D: return LISA_XVFMUL_D;
+    case LISA_VFDIV_S: return LISA_XVFDIV_S;
+    case LISA_VFDIV_D: return LISA_XVFDIV_D;
+    default: return LISA_INVALID;
+    }
+}
+
+/*
+ * True when insn can run on the resident FP path.  Like
+ * avx_res_capable(), this replicates the avx_unavailable()
+ * conditions as a pure predicate, so an instruction that would emit
+ * exception code instead of executing flushes first.
+ */
+static bool avx_fp_res_capable(IR1_INST *insn,
+                               const AvxFpArithmetic *arith)
+{
+    TRANSLATION_DATA *td = lsenv->tr_data;
+    const uint8_t *prefix = insn->info->detail->x86.opcode;
+
+    if (!option_avx_persistent_ymm || !option_enable_lasx ||
+        !td->avx_high_armed) {
+        return false;
+    }
+    if (prefix[0] != 0xc4 && prefix[0] != 0xc5) {
+        return false;
+    }
+    if (!arith->host_op || avx_op_is_fma(arith->op) ||
+        avx_fp_lasx_op(arith) == LISA_INVALID) {
+        return false;
+    }
+    if (ir1_opnd_num(insn) != 3) {
+        return false;
+    }
+    IR1_OPND *dst = ir1_get_opnd(insn, 0);
+    IR1_OPND *src1 = ir1_get_opnd(insn, 1);
+    IR1_OPND *src2 = ir1_get_opnd(insn, 2);
+    if (ir1_opnd_size(dst) != 256 || dst->type != X86_OP_REG ||
+        src1->type != X86_OP_REG || src2->type != X86_OP_REG) {
+        return false;
+    }
+    int dst_reg = ir1_opnd_base_reg_num(dst);
+    int src1_reg = ir1_opnd_base_reg_num(src1);
+    int src2_reg = ir1_opnd_base_reg_num(src2);
+    if (dst_reg < 0 || dst_reg >= 16 || src1_reg < 0 || src1_reg >= 16 ||
+        src2_reg < 0 || src2_reg >= 16) {
+        return false;
+    }
+    if (avx_reserved_vvvv(insn) ||
+        !(td->sys.cpuid_ext_features & CPUID_EXT_AVX) ||
+        !(td->sys.flags & HF_AVX_EN_MASK) || (td->sys.flags & HF_EM_MASK) ||
+        (td->sys.flags & HF_TS_MASK)) {
+        return false;
+    }
+    return true;
+}
+
+/* Wide class check on a value that is already a full 256-bit register. */
+static void avx_fp_check_class_wide_reg(IR2_OPND *value, IR2_OPND *mask,
+                                        IR2_OPND *work, IR2_OPND *slow,
+                                        bool qword)
+{
+    latxs_append_ir2_opnd2(qword ? LISA_XVFCLASS_D : LISA_XVFCLASS_S,
+                           work, value);
+    latxs_append_ir2_opnd3(LISA_XVAND_V, work, work, mask);
+    latxs_append_ir2_opnd2(LISA_XVSETNEZ_V, &latxs_fcc0_ir2_opnd, work);
+    latxs_append_ir2_opnd2(LISA_BCNEZ, &latxs_fcc0_ir2_opnd, slow);
+}
+
+static void avx_fp_arithmetic_resident(IR1_INST *insn,
+                                       const AvxFpArithmetic *arith)
+{
+    TRANSLATION_DATA *td = lsenv->tr_data;
+    int dst_reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 0));
+    int src1_reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 1));
+    int src2_reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 2));
+    uint16_t pre_dirty = td->avx_high_dirty;
+    static const struct { unsigned mxcsr, fcsr; } mxcsr_flag_bits[] = {
+        { 5, 24 }, { 4, 25 }, { 3, 26 }, { 2, 27 }, { 0, 28 },
+    };
+    IR2_OPND slow = latxs_ir2_opnd_new_label();
+    IR2_OPND commit = latxs_ir2_opnd_new_label();
+    IR2_OPND *mask = &latxs_f32_ir2_opnd;
+
+    if (!(td->avx_high_resident & (1u << src1_reg)) ||
+        !(td->avx_high_resident & (1u << src2_reg))) {
+        IR2_OPND base = avx_high_base();
+
+        avx_res_ensure(td, src1_reg, &base);
+        avx_res_ensure(td, src2_reg, &base);
+        latxs_ra_free_temp(&base);
+    }
+    IR2_OPND left = latxs_ra_alloc_xmm(src1_reg);
+    IR2_OPND right = latxs_ra_alloc_xmm(src2_reg);
+    IR2_OPND dest = latxs_ra_alloc_xmm(dst_reg);
+    IR2_OPND result = latxs_ra_alloc_ftemp();
+    IR2_OPND work = latxs_ra_alloc_ftemp();
+    IR2_OPND state = latxs_ra_alloc_itemp();
+    IR2_OPND flags = latxs_ra_alloc_itemp();
+
+    /* Same gates as avx_fp_arithmetic: rounding control must be
+     * nearest, and every input must be finite, normal or zero. */
+    latxs_append_ir2_opnd2i(LISA_LDPTR_W, &state, &latxs_env_ir2_opnd,
+                            offsetof(CPUX86State, mxcsr) / 4);
+    latxs_append_ir2_opnd2ii(LISA_BSTRPICK_W, &state, &state, 14, 13);
+    latxs_append_ir2_opnd2(LISA_BNEZ, &state, &slow);
+    latxs_append_ir2_opnd1i(LISA_XVLDI, mask,
+                            VLDI_IMM_TYPE0(arith->qword ? 3 : 2, 0x157));
+    avx_fp_check_class_wide_reg(&left, mask, &work, &slow, arith->qword);
+    if (src2_reg != src1_reg) {
+        avx_fp_check_class_wide_reg(&right, mask, &work, &slow,
+                                    arith->qword);
+    }
+
+    latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &state, &latxs_fcsr1_ir2_opnd);
+    latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd, &la_zero);
+    latxs_append_ir2_opnd3(avx_fp_lasx_op(arith), &result, &left, &right);
+    latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &flags, &latxs_fcsr2_ir2_opnd);
+    latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd, &state);
+
+    /* Same fast flag handling as the split path: keep the native
+     * result only while every SSE exception is masked. */
+    IR2_OPND mxcsr = latxs_ra_alloc_itemp();
+    IR2_OPND scratch = latxs_ra_alloc_itemp();
+
+    latxs_append_ir2_opnd2i(LISA_LDPTR_W, &mxcsr, &latxs_env_ir2_opnd,
+                            offsetof(CPUX86State, mxcsr) / 4);
+    latxs_append_ir2_opnd2ii(LISA_BSTRPICK_W, &scratch, &mxcsr, 12, 7);
+    latxs_append_ir2_opnd2i(LISA_XORI, &scratch, &scratch, 0x3f);
+    latxs_append_ir2_opnd2(LISA_BNEZ, &scratch, &slow);
+    for (unsigned i = 0; i < ARRAY_SIZE(mxcsr_flag_bits); i++) {
+        latxs_append_ir2_opnd2ii(LISA_BSTRPICK_W, &scratch, &flags,
+                                 mxcsr_flag_bits[i].fcsr,
+                                 mxcsr_flag_bits[i].fcsr);
+        latxs_append_ir2_opnd2i(LISA_SLLI_W, &scratch, &scratch,
+                                mxcsr_flag_bits[i].mxcsr);
+        latxs_append_ir2_opnd3(LISA_OR, &mxcsr, &mxcsr, &scratch);
+    }
+    latxs_append_ir2_opnd2i(LISA_ST_W, &mxcsr, &latxs_env_ir2_opnd,
+                            offsetof(CPUX86State, mxcsr));
+    latxs_ra_free_temp(&mxcsr);
+    latxs_ra_free_temp(&scratch);
+
+    /* NaN results keep x86 (softfloat) NaN selection: helper path. */
+    latxs_append_ir2_opnd1i(LISA_XVLDI, mask,
+                            VLDI_IMM_TYPE0(arith->qword ? 3 : 2, 0x113));
+    avx_fp_check_class_wide_reg(&result, mask, &work, &slow, arith->qword);
+    latxs_ra_free_temp(&state);
+    latxs_ra_free_temp(&flags);
+    latxs_ra_free_temp(&work);
+
+    /* Fast-path commit: move the result over the destination, then
+     * end the dirty run (pre-instruction dirty set plus destination). */
+    latxs_append_ir2_opnd3(LISA_XVOR_V, &dest, &result, &result);
+    avx_res_emit_writeback((uint16_t)(pre_dirty | (1u << dst_reg)));
+    latxs_append_ir2_opnd1(LISA_B, &commit);
+
+    latxs_append_ir2_opnd1(LISA_LABEL, &slow);
+    /* Sync env before the helper: it and the #XM path in
+     * avx_fp_commit_flags must observe current high halves. */
+    avx_res_emit_writeback(pre_dirty);
+    IR2_OPND base = avx_fp_scratch_base();
+
+    latxs_append_ir2_opnd2i(LISA_XVST, &left, &base, 0);
+    latxs_append_ir2_opnd2i(LISA_XVST, &right, &base, 32);
+    latxs_ra_free_temp(&base);
+    latxs_tr_gen_call_to_helper4_u64_cfg((ADDR)latxs_avx_fp, arith->op,
+                                         32 / (arith->qword ? 8 : 4),
+                                         arith->qword, default_helper_cfg,
+                                         HELPER_AVX_FP);
+    avx_fp_commit_flags(insn);
+
+    base = avx_fp_scratch_base();
+    latxs_append_ir2_opnd2i(LISA_XVLD, &result, &base, 0);
+    latxs_ra_free_temp(&base);
+    latxs_append_ir2_opnd3(LISA_XVOR_V, &dest, &result, &result);
+    /* The result high half goes to env too (destination stays clean),
+     * and every other resident high half is reloaded: the helper call
+     * is not required to preserve the upper halves it found. */
+    IR2_OPND high_base = avx_high_base();
+
+    IR2_OPND high = latxs_ra_alloc_ftemp();
+    latxs_append_ir2_opnd2i(LISA_XVPERMI_D, &high, &dest, 0x0e);
+    latxs_append_ir2_opnd2i(LISA_VST, &high, &high_base, dst_reg * 16);
+    latxs_ra_free_temp(&high);
+    for (int reg = 0; reg < 16; reg++) {
+        if (reg == dst_reg ||
+            !(td->avx_high_resident & (1u << reg))) {
+            continue;
+        }
+        IR2_OPND lane = latxs_ra_alloc_ftemp();
+        IR2_OPND wide = latxs_ra_alloc_xmm(reg);
+
+        latxs_append_ir2_opnd2i(LISA_VLD, &lane, &high_base, reg * 16);
+        latxs_append_ir2_opnd2i(LISA_XVPERMI_Q, &wide, &lane, 0x02);
+        latxs_ra_free_temp(&lane);
+    }
+    latxs_ra_free_temp(&high_base);
+
+    latxs_append_ir2_opnd1(LISA_LABEL, &commit);
+    latxs_ra_free_temp(&result);
+    td->avx_high_resident |= (uint16_t)(1u << dst_reg);
+    td->avx_high_dirty = 0;
 }
 
 /*
@@ -3543,6 +3799,10 @@ void latxs_avx_before_ir1(IR1_INST *pir1)
     if (avx_res_capable(pir1, NULL)) {
         return;
     }
+    if (avx_fp_res_capable(pir1,
+                           &avx_fp_arithmetic_ops[ir1_opcode(pir1)])) {
+        return;
+    }
     avx_res_flush_invalidate();
 #endif
 }
@@ -3568,8 +3828,11 @@ bool latxs_translate_avx(IR1_INST *insn)
      * exception code included).  No-op unless the state is active. */
     IR2_OPCODE res_xv_op = LISA_INVALID;
     bool res_capable = avx_res_capable(insn, &res_xv_op);
+    const AvxFpArithmetic *arith = &avx_fp_arithmetic_ops[opcode];
+    bool fp_res_capable = !res_capable &&
+                          avx_fp_res_capable(insn, arith);
 
-    if (!res_capable) {
+    if (!res_capable && !fp_res_capable) {
         avx_res_flush_invalidate();
     }
 
@@ -3577,14 +3840,16 @@ bool latxs_translate_avx(IR1_INST *insn)
         return false;
     }
 
-    const AvxFpArithmetic *arith = &avx_fp_arithmetic_ops[opcode];
-
     if (arith->host_op) {
         if (avx_op_is_fma(arith->op) &&
             !(lsenv->tr_data->sys.cpuid_ext_features & CPUID_EXT_FMA)) {
             latxs_tr_gen_excp_illegal_op(insn, 1);
         } else if (!avx_unavailable(insn, false)) {
-            avx_fp_arithmetic(insn, arith);
+            if (fp_res_capable) {
+                avx_fp_arithmetic_resident(insn, arith);
+            } else {
+                avx_fp_arithmetic(insn, arith);
+            }
         }
         return true;
     }
