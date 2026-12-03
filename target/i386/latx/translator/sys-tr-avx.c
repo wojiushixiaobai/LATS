@@ -3822,6 +3822,123 @@ static bool avx_translate_blendv(IR1_INST *insn)
     return true;
 }
 
+/* ---- scalar FMA fast path (avxfma) ------------------------------------- *
+ * Mirrors avx_scalar_fast_emit: MXCSR.RC=nearest with every SSE exception
+ * masked, and all three input elements free of NaN/Inf/denormal.  The FCSR
+ * save/zero/restore ceremony is the same; the flag image is merged back with
+ * avx_fast_commit_flags().  FNMADD/FNMSUB follow the packed path's
+ * conservative rule: any flag (an inexact result) or a NaN/Inf/denormal
+ * result stays on softfloat, because the host negate-product forms are not
+ * bit-exact there.  On any gate failure the caller's `fail` label runs the
+ * existing staging/helper path before the destination or MXCSR is touched.
+ */
+/* Scalar FMA operand/result gate.  The shared VFCLASS-based gate is not
+ * reliable here (observed to pass Inf/NaN and zero for these operands), so
+ * classify from the scalar bit pattern: reject exponent 0 (zero/denormal)
+ * and the all-ones exponent (Inf/NaN).  Conservative by design; anything
+ * special stays on the softfloat helper path. */
+static void avx_fma_bit_gate(IR2_OPND *vec, bool qword, IR2_OPND *fail)
+{
+    IR2_OPND bits = latxs_ra_alloc_itemp();
+    IR2_OPND exp = latxs_ra_alloc_itemp();
+
+    latxs_append_ir2_opnd2i(qword ? LISA_VPICKVE2GR_D : LISA_VPICKVE2GR_W,
+                            &bits, vec, 0);
+    if (qword) {
+        latxs_append_ir2_opnd2i(LISA_SRLI_D, &exp, &bits, 52);
+        latxs_append_ir2_opnd2i(LISA_ANDI, &exp, &exp, 0x7ff);
+        latxs_append_ir2_opnd2(LISA_BEQZ, &exp, fail);
+        latxs_append_ir2_opnd2i(LISA_XORI, &exp, &exp, 0x7ff);
+        latxs_append_ir2_opnd2(LISA_BEQZ, &exp, fail);
+    } else {
+        latxs_append_ir2_opnd2i(LISA_SRLI_W, &exp, &bits, 23);
+        latxs_append_ir2_opnd2i(LISA_ANDI, &exp, &exp, 0xff);
+        latxs_append_ir2_opnd2(LISA_BEQZ, &exp, fail);
+        latxs_append_ir2_opnd2i(LISA_XORI, &exp, &exp, 0xff);
+        latxs_append_ir2_opnd2(LISA_BEQZ, &exp, fail);
+    }
+    latxs_ra_free_temp(&exp);
+    latxs_ra_free_temp(&bits);
+}
+
+static bool avx_scalar_fma_fast_emit(IR1_INST *insn, LatxAvxFpOp kind,
+                                     unsigned order, bool qword,
+                                     IR2_OPND *fail)
+{
+    static const unsigned fma_operands[][3] = {
+        { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 },
+    };
+    IR2_OPCODE op;
+    bool negated = false;
+    const unsigned *seq;
+
+    if (!option_avx_native_sfma) {
+        return false;
+    }
+
+    switch (kind) {
+    case LATX_AVX_FP_SFMA:
+        op = qword ? LISA_FMADD_D : LISA_FMADD_S;
+        break;
+    case LATX_AVX_FP_SFMSUB:
+        op = qword ? LISA_FMSUB_D : LISA_FMSUB_S;
+        break;
+    case LATX_AVX_FP_SFNMADD:
+        /* x86 FNMADD = -(a*b) + c; LoongArch's matching form is fnmsub
+         * (-(a*b - c)), while LoongArch fnmadd negates the whole sum. */
+        op = qword ? LISA_FNMSUB_D : LISA_FNMSUB_S;
+        negated = true;
+        break;
+    case LATX_AVX_FP_SFNMSUB:
+        /* x86 FNMSUB = -(a*b) - c == LoongArch fnmadd. */
+        op = qword ? LISA_FNMADD_D : LISA_FNMADD_S;
+        negated = true;
+        break;
+    default:
+        return false;
+    }
+
+    seq = fma_operands[order];
+    IR2_OPND a = latxs_load_freg_from_ir1_1(ir1_get_opnd(insn, seq[0]), false);
+    IR2_OPND b = latxs_load_freg_from_ir1_1(ir1_get_opnd(insn, seq[1]), false);
+    IR2_OPND c = latxs_load_freg_from_ir1_1(ir1_get_opnd(insn, seq[2]), false);
+    IR2_OPND value = latxs_ra_alloc_ftemp();
+    IR2_OPND save = latxs_ra_alloc_itemp();
+    IR2_OPND flags = latxs_ra_alloc_itemp();
+    IR2_OPND post_fail = latxs_ir2_opnd_new_label();
+    IR2_OPND done = latxs_ir2_opnd_new_label();
+
+    avx_fast_gate(fail);
+    avx_fma_bit_gate(&a, qword, fail);
+    avx_fma_bit_gate(&b, qword, fail);
+    avx_fma_bit_gate(&c, qword, fail);
+    latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &save, &latxs_fcsr1_ir2_opnd);
+    latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd,
+                           &la_zero);
+    latxs_append_ir2_opnd4(op, &value, &a, &b, &c);
+    latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &flags, &latxs_fcsr2_ir2_opnd);
+    latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd, &save);
+    latxs_ra_free_temp(&save);
+
+    if (negated) {
+        latxs_append_ir2_opnd2(LISA_BNEZ, &flags, &post_fail);
+    }
+    avx_fma_bit_gate(&value, qword, &post_fail);
+    latxs_ra_free_temp(&flags);
+    avx_fast_commit_flags();
+    avx_fast_write_scalar(insn, ir1_get_opnd(insn, 0), &value, qword);
+    latxs_ra_free_temp(&value);
+    latxs_append_ir2_opnd1(LISA_B, &done);
+
+    /* A post-op gate failure must not leak the speculative host flags into
+     * the softfloat helper: clear the host flag image, then fall back. */
+    latxs_append_ir2_opnd1(LISA_LABEL, &post_fail);
+    latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr2_ir2_opnd, &la_zero);
+    latxs_append_ir2_opnd1(LISA_B, fail);
+    latxs_append_ir2_opnd1(LISA_LABEL, &done);
+    return true;
+}
+
 /* VEX-encoded scalar FMA: only the low element is updated, the high 64 bits
  * of the destination are preserved.  Values are staged in the conversion
  * scratch buffer and merged back with VINSGR2VR. */
@@ -3873,6 +3990,15 @@ static bool avx_translate_scalar_fma(IR1_INST *insn)
         return true;
     }
 
+    IR2_OPND fast_fail = latxs_ir2_opnd_new_label();
+    IR2_OPND fast_done = latxs_ir2_opnd_new_label();
+    bool fast = avx_scalar_fma_fast_emit(insn, kind, order, qword,
+                                         &fast_fail);
+    if (fast) {
+        latxs_append_ir2_opnd1(LISA_B, &fast_done);
+        latxs_append_ir2_opnd1(LISA_LABEL, &fast_fail);
+    }
+
     /* x86 orders: 132 = dest*src3 + src2, 213 = src2*dest + src3,
      * 231 = src2*src3 + dest.  The helper computes a*b +/- c. */
     static const unsigned fma_seq[][3] = {
@@ -3906,6 +4032,9 @@ static bool avx_translate_scalar_fma(IR1_INST *insn)
     avx_write_high(reg, NULL);
     latxs_ra_free_temp(&scalar);
     latxs_ra_free_temp(&base);
+    if (fast) {
+        latxs_append_ir2_opnd1(LISA_LABEL, &fast_done);
+    }
     return true;
 }
 
