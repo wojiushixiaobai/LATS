@@ -3206,6 +3206,252 @@ static bool avx_int_fast_emit(IR1_INST *insn, unsigned kind, IR2_OPND *fail)
     }
 }
 
+/* ---- packed conversion fast path (avxcvt) ------------------------------ *
+ * Mirrors the scalar conversion path: nearest rounding with all SSE
+ * exceptions masked, FCSR save/zero/restore, then the same MXCSR flag merge.
+ * Floating-point inputs and outputs go through conservative exponent-bit
+ * gates (zero/denormal and Inf/NaN are sent to softfloat); float->int also
+ * range-checks |x| < 2^31.  Integer sources (DQ2PS/DQ2PD) need no gate.
+ * A post-op gate failure clears the speculative host flag image before
+ * falling back so the helper cannot observe stale flags.
+ */
+static void avx_cvt_const(IR2_OPND *dst, uint64_t bits, bool qword)
+{
+    IR2_OPND g = latxs_ra_alloc_itemp();
+
+    latxs_load_imm64(&g, bits);
+    if (qword) {
+        latxs_append_ir2_opnd2i(LISA_VINSGR2VR_D, dst, &g, 0);
+        latxs_append_ir2_opnd2i(LISA_VREPLVEI_D, dst, dst, 0);
+    } else {
+        latxs_append_ir2_opnd2i(LISA_VINSGR2VR_W, dst, &g, 0);
+        latxs_append_ir2_opnd2i(LISA_VREPLVEI_W, dst, dst, 0);
+    }
+    latxs_ra_free_temp(&g);
+}
+
+/* Reject exponent 0 (zero/denormal) and all-ones (Inf/NaN). */
+static void avx_cvt_exponent_gate(IR2_OPND *vec, bool qword,
+                                  IR2_OPND *scratch, IR2_OPND *fail)
+{
+    IR2_OPND exp = latxs_ra_alloc_ftemp();
+    IR2_OPND bad = latxs_ra_alloc_ftemp();
+    IR2_OPND eq = latxs_ra_alloc_ftemp();
+
+    latxs_append_ir2_opnd2i(qword ? LISA_VSRLI_D : LISA_VSRLI_W, &exp, vec,
+                            qword ? 52 : 23);
+    avx_cvt_const(scratch, qword ? 0x7ff : 0xff, qword);
+    latxs_append_ir2_opnd3(LISA_VAND_V, &exp, &exp, scratch);
+    /* exp == 0 (zero/denormal) or exp == all-ones (Inf/NaN). */
+    latxs_append_ir2_opnd2i(qword ? LISA_VSLTI_DU : LISA_VSLTI_WU, &bad,
+                            &exp, 1);
+    latxs_append_ir2_opnd3(qword ? LISA_VSEQ_D : LISA_VSEQ_W, &eq, &exp,
+                           scratch);
+    latxs_append_ir2_opnd3(LISA_VOR_V, &bad, &bad, &eq);
+    latxs_append_ir2_opnd2(LISA_VSETNEZ_V, &latxs_fcc0_ir2_opnd, &bad);
+    latxs_append_ir2_opnd2(LISA_BCNEZ, &latxs_fcc0_ir2_opnd, fail);
+    latxs_ra_free_temp(&eq);
+    latxs_ra_free_temp(&bad);
+    latxs_ra_free_temp(&exp);
+}
+
+/* Reject any element with |x| >= 2^31 (ordered compare; NaN already gated). */
+static void avx_cvt_range_gate(IR2_OPND *vec, bool qword,
+                               IR2_OPND *scratch, IR2_OPND *fail)
+{
+    IR2_OPND abs = latxs_ra_alloc_ftemp();
+    IR2_OPND mask = latxs_ra_alloc_ftemp();
+    IR2_OPND inv = latxs_ra_alloc_ftemp();
+
+    avx_cvt_const(scratch, qword ? 0x7fffffffffffffffULL : 0x7fffffffULL,
+                  qword);
+    latxs_append_ir2_opnd3(LISA_VAND_V, &abs, vec, scratch);
+    avx_cvt_const(scratch, qword ? 0x41e0000000000000ULL : 0x4f000000ULL,
+                  qword);
+    latxs_append_ir2_opnd3i(qword ? LISA_VFCMP_COND_D : LISA_VFCMP_COND_S,
+                            &mask, &abs, scratch, FCMP_COND_CLT);
+    latxs_append_ir2_opnd3(LISA_VNOR_V, &inv, &mask, &mask);
+    latxs_append_ir2_opnd2(LISA_VSETNEZ_V, &latxs_fcc0_ir2_opnd, &inv);
+    latxs_append_ir2_opnd2(LISA_BCNEZ, &latxs_fcc0_ir2_opnd, fail);
+    latxs_ra_free_temp(&inv);
+    latxs_ra_free_temp(&mask);
+    latxs_ra_free_temp(&abs);
+}
+
+static bool avx_packed_convert_fast_emit(IR1_INST *insn, unsigned kind,
+                                         bool ymm, IR2_OPND *fail)
+{
+    IR1_OPND *srcop = ir1_get_opnd(insn, 1);
+    IR2_OPND scratch = latxs_f32_ir2_opnd;
+    IR2_OPND low, high = { 0 }, zero, save, flags, post_fail, done;
+    AvxOperand src;
+    bool qword = false, src_ymm = false, has_high = false, has_zero = false;
+    bool int_dst = false, fp_src = false, fp_dst = false;
+
+    if (!option_avx_native_cvt) {
+        return false;
+    }
+
+    switch (kind) {
+    case LATX_AVX_CVT_DQ2PS:
+        src_ymm = ymm; fp_dst = true; break;
+    case LATX_AVX_CVT_DQ2PD:
+        src_ymm = false; qword = true; fp_dst = true; break;
+    case LATX_AVX_CVT_PS2DQ:
+    case LATX_AVX_CVT_TPS2DQ:
+        src_ymm = ymm; fp_src = true; int_dst = true; break;
+    case LATX_AVX_CVT_PD2DQ:
+    case LATX_AVX_CVT_TPD2DQ:
+        src_ymm = ymm; qword = true; fp_src = true; int_dst = true; break;
+    case LATX_AVX_CVT_PS2PD:
+        src_ymm = false; qword = true; fp_src = true; fp_dst = true; break;
+    case LATX_AVX_CVT_PD2PS:
+        src_ymm = ymm; qword = true; fp_src = true; fp_dst = true; break;
+    default:
+        return false;
+    }
+
+    save = latxs_ra_alloc_itemp();
+    flags = latxs_ra_alloc_itemp();
+    post_fail = latxs_ir2_opnd_new_label();
+    done = latxs_ir2_opnd_new_label();
+    src = avx_load(insn, srcop, src_ymm, false);
+
+    avx_fast_gate(fail);
+    if (fp_src) {
+        avx_cvt_exponent_gate(&src.low, qword, &scratch, fail);
+        if (src_ymm) {
+            avx_cvt_exponent_gate(&src.high, qword, &scratch, fail);
+        }
+        if (int_dst) {
+            avx_cvt_range_gate(&src.low, qword, &scratch, fail);
+            if (src_ymm) {
+                avx_cvt_range_gate(&src.high, qword, &scratch, fail);
+            }
+        }
+    }
+
+    low = latxs_ra_alloc_ftemp();
+    if (kind == LATX_AVX_CVT_PD2DQ || kind == LATX_AVX_CVT_TPD2DQ ||
+        kind == LATX_AVX_CVT_PD2PS) {
+        zero = latxs_ra_alloc_ftemp();
+        avx_clear(&zero);
+        has_zero = true;
+    }
+
+    latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &save, &latxs_fcsr1_ir2_opnd);
+    latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd,
+                           &la_zero);
+
+    switch (kind) {
+    case LATX_AVX_CVT_DQ2PS:
+        latxs_append_ir2_opnd2(LISA_VFFINT_S_W, &low, &src.low);
+        if (ymm) {
+            high = latxs_ra_alloc_ftemp();
+            has_high = true;
+            latxs_append_ir2_opnd2(LISA_VFFINT_S_W, &high, &src.high);
+        }
+        break;
+    case LATX_AVX_CVT_DQ2PD:
+        latxs_append_ir2_opnd2(LISA_VFFINTL_D_W, &low, &src.low);
+        if (ymm) {
+            high = latxs_ra_alloc_ftemp();
+            has_high = true;
+            latxs_append_ir2_opnd2(LISA_VFFINTH_D_W, &high, &src.low);
+        }
+        break;
+    case LATX_AVX_CVT_PS2DQ:
+    case LATX_AVX_CVT_TPS2DQ:
+        latxs_append_ir2_opnd2(kind == LATX_AVX_CVT_PS2DQ ?
+                               LISA_VFTINTRNE_W_S : LISA_VFTINTRZ_W_S,
+                               &low, &src.low);
+        if (ymm) {
+            high = latxs_ra_alloc_ftemp();
+            has_high = true;
+            latxs_append_ir2_opnd2(kind == LATX_AVX_CVT_PS2DQ ?
+                                   LISA_VFTINTRNE_W_S : LISA_VFTINTRZ_W_S,
+                                   &high, &src.high);
+        }
+        break;
+    case LATX_AVX_CVT_PD2DQ:
+    case LATX_AVX_CVT_TPD2DQ: {
+        IR2_OPCODE op = kind == LATX_AVX_CVT_PD2DQ ?
+                        LISA_VFTINTRNE_W_D : LISA_VFTINTRZ_W_D;
+        IR2_OPND tmp = latxs_ra_alloc_ftemp();
+
+        latxs_append_ir2_opnd3(op, &low, &zero, &src.low);
+        if (ymm) {
+            high = latxs_ra_alloc_ftemp();
+            has_high = true;
+            latxs_append_ir2_opnd3(op, &tmp, &zero, &src.high);
+            latxs_append_ir2_opnd3(LISA_VILVL_D, &low, &tmp, &low);
+            latxs_ra_free_temp(&tmp);
+        }
+        break;
+    }
+    case LATX_AVX_CVT_PS2PD:
+        latxs_append_ir2_opnd2(LISA_VFCVTL_D_S, &low, &src.low);
+        if (ymm) {
+            high = latxs_ra_alloc_ftemp();
+            has_high = true;
+            latxs_append_ir2_opnd2(LISA_VFCVTH_D_S, &high, &src.low);
+        }
+        break;
+    case LATX_AVX_CVT_PD2PS: {
+        IR2_OPND tmp = latxs_ra_alloc_ftemp();
+
+        latxs_append_ir2_opnd3(LISA_VFCVT_S_D, &low, &zero, &src.low);
+        if (ymm) {
+            high = latxs_ra_alloc_ftemp();
+            has_high = true;
+            latxs_append_ir2_opnd3(LISA_VFCVT_S_D, &tmp, &zero, &src.high);
+            latxs_append_ir2_opnd3(LISA_VILVL_D, &low, &tmp, &low);
+            latxs_ra_free_temp(&tmp);
+        }
+        break;
+    }
+    }
+
+    latxs_append_ir2_opnd2(LISA_MOVFCSR2GR, &flags, &latxs_fcsr2_ir2_opnd);
+    latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr1_ir2_opnd, &save);
+    latxs_ra_free_temp(&save);
+    if (ir1_opnd_is_mem(srcop)) {
+        latxs_ra_free_temp(&src.low);
+    }
+    if (src_ymm) {
+        latxs_ra_free_temp(&src.high);
+    }
+
+    if (fp_dst) {
+        avx_cvt_exponent_gate(&low, qword, &scratch, &post_fail);
+        if (has_high) {
+            avx_cvt_exponent_gate(&high, qword, &scratch, &post_fail);
+        }
+    }
+
+    latxs_ra_free_temp(&flags);
+    avx_fast_commit_flags();
+    int reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 0));
+    IR2_OPND dst = latxs_ra_alloc_xmm(reg);
+
+    avx_copy(&dst, &low);
+    avx_write_high(reg, has_high ? &high : NULL);
+    latxs_ra_free_temp(&low);
+    if (has_high) {
+        latxs_ra_free_temp(&high);
+    }
+    if (has_zero) {
+        latxs_ra_free_temp(&zero);
+    }
+    latxs_append_ir2_opnd1(LISA_B, &done);
+
+    latxs_append_ir2_opnd1(LISA_LABEL, &post_fail);
+    latxs_append_ir2_opnd2(LISA_MOVGR2FCSR, &latxs_fcsr2_ir2_opnd, &la_zero);
+    latxs_append_ir2_opnd1(LISA_B, fail);
+    latxs_append_ir2_opnd1(LISA_LABEL, &done);
+    return true;
+}
+
 static bool avx_translate_convert(IR1_INST *insn)
 {
     IR1_OPCODE opcode = ir1_opcode(insn);
@@ -3563,6 +3809,9 @@ static bool avx_translate_convert(IR1_INST *insn)
     }
     if (!fast) {
         fast = avx_convert_fast_emit(insn, kind, qword, &fast_fail);
+    }
+    if (!fast) {
+        fast = avx_packed_convert_fast_emit(insn, kind, ymm, &fast_fail);
     }
     if (fast) {
         latxs_append_ir2_opnd1(LISA_B, &fast_done);

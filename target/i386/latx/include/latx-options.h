@@ -704,6 +704,7 @@ extern int option_enable_lasx;
 extern int option_avx_persistent_ymm;
 extern int option_avx_native_int;
 extern int option_avx_native_sfma;
+extern int option_avx_native_cvt;
 
 extern int option_common_slowpath;
 /* Move the per-access soft-TLB-miss anchor (pcaddi a3) out of the hot
