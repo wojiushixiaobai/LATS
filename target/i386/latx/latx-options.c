@@ -157,6 +157,7 @@ int option_pcid_stats;
 int option_aes_opt;
 int option_enable_lasx;
 int option_avx_persistent_ymm;
+int option_avx_native_int;
 
 int option_common_slowpath;
 int option_softmmu_pcaddi_cold;
@@ -1116,6 +1117,10 @@ QemuOptsList qemu_latx_opts = {
             .type = QEMU_OPT_BOOL,
             .help = "persistent YMM high halves",
         }, {
+            .name = "avxint",
+            .type = QEMU_OPT_BOOL,
+            .help = "native AVX integer/shuffle paths",
+        }, {
             .name = "lockandlookup",
             .type = QEMU_OPT_NUMBER,
             .help = "tb lookup after tb lock to avoid redundent translation",
@@ -1798,6 +1803,7 @@ void latx_parse_options(QemuOpts *opts)
     parse_options_bool("tugprhb", option_tu_gpr_highbits);
     parse_options_bool("lasx", option_enable_lasx);
     parse_options_bool("avxymm", option_avx_persistent_ymm);
+    parse_options_bool("avxint", option_avx_native_int);
     parse_options_bool("fastexcep", option_fast_excep);
     parse_options_uint("lockandlookup", option_lock_and_lookup_level);
 
@@ -2150,6 +2156,8 @@ void dump_latxs_options(void)
     latx_options_printf("[LATX-SYS] lasx enable = %d\n", option_enable_lasx);
     latx_options_printf("[LATX-SYS] avx persistent ymm = %d\n",
                         option_avx_persistent_ymm);
+    latx_options_printf("[LATX-SYS] avx native int = %d\n",
+                        option_avx_native_int);
     latx_options_printf("[LATX-SYS] -----------------------------------------------------\n");
     latx_options_printf("[LATX-SYS] slow soft mmu  = %d\n", option_smmu_slow);
     latx_options_printf("[LATX-SYS] split string ins = %d\n", option_split_strins);
@@ -2535,6 +2543,7 @@ void latxs_options_init(void)
     }
     /* Default off: enable per run with -latx select,avxymm=on. */
     option_avx_persistent_ymm = 0;
+    option_avx_native_int = 0;
 
     option_imm_cache = 1;
     option_imm_rip = 1;
