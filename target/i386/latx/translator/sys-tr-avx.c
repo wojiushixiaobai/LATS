@@ -3015,6 +3015,14 @@ static bool avx_convert_fast_emit(IR1_INST *insn, unsigned kind, bool qword,
         return false;
     }
 
+    /* The memory form of the scalar GPR-destination conversions is left to
+     * the staging/helper path: latxs_load_freg_from_ir1_1() mishandles the
+     * RIP-relative m32/m64 form here (observed guest SIGSEGV at address 1
+     * for vcvtss2si m32).  Register sources keep the native path. */
+    if (gpr_dest && ir1_opnd_is_mem(ir1_get_opnd(insn, 1))) {
+        return false;
+    }
+
     avx_fast_gate(fail);
 
     if (gpr_src) {
