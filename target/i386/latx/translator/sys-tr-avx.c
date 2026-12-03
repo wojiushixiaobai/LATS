@@ -3093,6 +3093,119 @@ static bool avx_convert_fast_emit(IR1_INST *insn, unsigned kind, bool qword,
     return true;
 }
 
+/* ---- integer/shuffle fast path (avxint) -------------------------------- *
+ * VPMULHRSW and VMOVSHDUP/VMOVSLDUP are pure integer/data-movement ops:
+ * they neither read nor write MXCSR/FCSR and cannot fault, so these paths
+ * run unconditionally once the option is on.  `fail` is part of the shared
+ * fast-emit chain signature but is not needed here.
+ */
+static IR2_OPND avx_int_round_constant(void)
+{
+    IR2_OPND g = latxs_ra_alloc_itemp();
+    IR2_OPND v = latxs_ra_alloc_ftemp();
+
+    latxs_load_imm64(&g, 0x4000);
+    latxs_append_ir2_opnd2i(LISA_VINSGR2VR_W, &v, &g, 0);
+    latxs_append_ir2_opnd2i(LISA_VREPLVEI_W, &v, &v, 0);
+    latxs_ra_free_temp(&g);
+    return v;
+}
+
+/* PMULHRSW lane: signed 16x16 -> 32 widening multiply on even/odd elements,
+ * add 0x4000, arithmetic-shift right 15, then keep the low word of every
+ * 32-bit product in element order.  VPACKEV_H takes the even words of vk
+ * (all even-lane results) and vj (all odd-lane results), which is exactly
+ * the interleaved 16-bit layout. */
+static void avx_int_pmulhrsw_lane(IR2_OPND *dst, IR2_OPND *a, IR2_OPND *b,
+                                  IR2_OPND *round)
+{
+    IR2_OPND even = latxs_ra_alloc_ftemp();
+    IR2_OPND odd = latxs_ra_alloc_ftemp();
+
+    latxs_append_ir2_opnd3(LISA_VMULWEV_W_H, &even, a, b);
+    latxs_append_ir2_opnd3(LISA_VMULWOD_W_H, &odd, a, b);
+    latxs_append_ir2_opnd3(LISA_VADD_W, &even, &even, round);
+    latxs_append_ir2_opnd3(LISA_VADD_W, &odd, &odd, round);
+    latxs_append_ir2_opnd2i(LISA_VSRAI_W, &even, &even, 15);
+    latxs_append_ir2_opnd2i(LISA_VSRAI_W, &odd, &odd, 15);
+    latxs_append_ir2_opnd3(LISA_VPACKEV_H, dst, &odd, &even);
+    latxs_ra_free_temp(&odd);
+    latxs_ra_free_temp(&even);
+}
+
+/* VBLENDVPS/VBLENDVPD lane: the mask element's sign bit selects src2. */
+static void avx_int_blendv_lane(IR2_OPND *dst, IR2_OPND *a, IR2_OPND *b,
+                                IR2_OPND *mask, bool qword)
+{
+    IR2_OPND select = latxs_ra_alloc_ftemp();
+
+    latxs_append_ir2_opnd2i(qword ? LISA_VSLTI_D : LISA_VSLTI_W,
+                            &select, mask, 0);
+    latxs_append_ir2_opnd4(LISA_VBITSEL_V, dst, a, b, &select);
+    latxs_ra_free_temp(&select);
+}
+
+static bool avx_int_fast_emit(IR1_INST *insn, unsigned kind, IR2_OPND *fail)
+{
+    bool ymm;
+    int reg;
+    IR2_OPND low;
+
+    (void)fail;
+    if (!option_avx_native_int) {
+        return false;
+    }
+
+    switch (kind) {
+    case LATX_AVX_CVT_PMULHRSW: {
+        AvxOperand a, b;
+        IR2_OPND round, high;
+
+        ymm = ir1_opnd_size(ir1_get_opnd(insn, 0)) == 256;
+        a = avx_load(insn, ir1_get_opnd(insn, 1), ymm, false);
+        b = avx_load(insn, ir1_get_opnd(insn, 2), ymm, false);
+        round = avx_int_round_constant();
+        reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 0));
+        low = latxs_ra_alloc_xmm(reg);
+
+        avx_int_pmulhrsw_lane(&low, &a.low, &b.low, &round);
+        if (ymm) {
+            high = latxs_ra_alloc_ftemp();
+            avx_int_pmulhrsw_lane(&high, &a.high, &b.high, &round);
+            avx_write_high(reg, &high);
+            latxs_ra_free_temp(&high);
+        } else {
+            avx_write_high(reg, NULL);
+        }
+        latxs_ra_free_temp(&round);
+        return true;
+    }
+    case LATX_AVX_CVT_SHDUP:
+    case LATX_AVX_CVT_SLDUP: {
+        /* Per 128-bit lane: SHDUP [s1,s1,s3,s3], SLDUP [s0,s0,s2,s2]. */
+        unsigned imm = kind == LATX_AVX_CVT_SHDUP ? 0xf5 : 0xa0;
+        AvxOperand src;
+
+        ymm = ir1_opnd_size(ir1_get_opnd(insn, 0)) == 256;
+        src = avx_load(insn, ir1_get_opnd(insn, 1), ymm, false);
+        reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 0));
+        low = latxs_ra_alloc_xmm(reg);
+
+        latxs_append_ir2_opnd2i(LISA_VSHUF4I_W, &low, &src.low, imm);
+        if (ymm) {
+            latxs_append_ir2_opnd2i(LISA_VSHUF4I_W, &src.high, &src.high,
+                                    imm);
+            avx_write_high(reg, &src.high);
+        } else {
+            avx_write_high(reg, NULL);
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 static bool avx_translate_convert(IR1_INST *insn)
 {
     IR1_OPCODE opcode = ir1_opcode(insn);
@@ -3446,6 +3559,9 @@ static bool avx_translate_convert(IR1_INST *insn)
     IR2_OPND fast_done = latxs_ir2_opnd_new_label();
     bool fast = avx_scalar_fast_emit(insn, kind, qword, &fast_fail);
     if (!fast) {
+        fast = avx_int_fast_emit(insn, kind, &fast_fail);
+    }
+    if (!fast) {
         fast = avx_convert_fast_emit(insn, kind, qword, &fast_fail);
     }
     if (fast) {
@@ -3667,6 +3783,26 @@ static bool avx_translate_blendv(IR1_INST *insn)
     }
 
     bool ymm = ir1_opnd_size(ir1_get_opnd(insn, 0)) == 256;
+
+    if (option_avx_native_int &&
+        (opcode == X86_INS_VBLENDVPS || opcode == X86_INS_VBLENDVPD)) {
+        bool qword = opcode == X86_INS_VBLENDVPD;
+        AvxOperand a = avx_load(insn, ir1_get_opnd(insn, 1), ymm, false);
+        AvxOperand b = avx_load(insn, ir1_get_opnd(insn, 2), ymm, false);
+        AvxOperand m = avx_load(insn, ir1_get_opnd(insn, 3), ymm, false);
+        int reg = ir1_opnd_base_reg_num(ir1_get_opnd(insn, 0));
+        IR2_OPND low = latxs_ra_alloc_xmm(reg);
+
+        avx_int_blendv_lane(&low, &a.low, &b.low, &m.low, qword);
+        if (ymm) {
+            avx_int_blendv_lane(&a.high, &a.high, &b.high, &m.high, qword);
+            avx_write_high(reg, &a.high);
+        } else {
+            avx_write_high(reg, NULL);
+        }
+        return true;
+    }
+
     unsigned bytes = ymm ? 256 : 128;
     IR2_OPND base = avx_cvt_scratch_base();
 
