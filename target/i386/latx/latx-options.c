@@ -159,6 +159,7 @@ int option_enable_lasx;
 int option_avx_persistent_ymm;
 int option_avx_native_int;
 int option_avx_native_sfma;
+int option_avx_native_cvt;
 
 int option_common_slowpath;
 int option_softmmu_pcaddi_cold;
@@ -1126,6 +1127,10 @@ QemuOptsList qemu_latx_opts = {
             .type = QEMU_OPT_BOOL,
             .help = "native AVX scalar FMA path",
         }, {
+            .name = "avxcvt",
+            .type = QEMU_OPT_BOOL,
+            .help = "native AVX packed conversion paths",
+        }, {
             .name = "lockandlookup",
             .type = QEMU_OPT_NUMBER,
             .help = "tb lookup after tb lock to avoid redundent translation",
@@ -1810,6 +1815,7 @@ void latx_parse_options(QemuOpts *opts)
     parse_options_bool("avxymm", option_avx_persistent_ymm);
     parse_options_bool("avxint", option_avx_native_int);
     parse_options_bool("avxfma", option_avx_native_sfma);
+    parse_options_bool("avxcvt", option_avx_native_cvt);
     parse_options_bool("fastexcep", option_fast_excep);
     parse_options_uint("lockandlookup", option_lock_and_lookup_level);
 
@@ -2166,6 +2172,8 @@ void dump_latxs_options(void)
                         option_avx_native_int);
     latx_options_printf("[LATX-SYS] avx native sfma = %d\n",
                         option_avx_native_sfma);
+    latx_options_printf("[LATX-SYS] avx native cvt = %d\n",
+                        option_avx_native_cvt);
     latx_options_printf("[LATX-SYS] -----------------------------------------------------\n");
     latx_options_printf("[LATX-SYS] slow soft mmu  = %d\n", option_smmu_slow);
     latx_options_printf("[LATX-SYS] split string ins = %d\n", option_split_strins);
@@ -2553,6 +2561,7 @@ void latxs_options_init(void)
     option_avx_persistent_ymm = 0;
     option_avx_native_int = 0;
     option_avx_native_sfma = 0;
+    option_avx_native_cvt = 0;
 
     option_imm_cache = 1;
     option_imm_rip = 1;
