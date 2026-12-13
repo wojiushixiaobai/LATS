@@ -281,6 +281,43 @@ imm_write:
 	cmp	x21, #4095
 	mov	x21, #0
 	b.ls	failed
+	mov	x23, #-1
+	b	masks_w
+masks_w:
+	and	w24, w23, #0xfff
+	orr	w25, w24, #0x800
+	eor	w25, w25, #0x7f
+	ands	w26, w25, #0x3c0
+	b.eq	failed
+masks_x:
+	and	x24, x23, #0x3ff
+	orr	x25, x24, #0x800
+	eor	x25, x25, #0x1ff
+	ands	x26, x25, #0x400
+	b.ne	failed
+	b	wide_mask
+wide_mask:
+	add	x12, x23, #19
+	orr	x13, x12, #0x1000
+	add	x14, x13, #20
+	b	byte_mask
+byte_mask:
+	add	x15, x14, #21
+	and	x16, x15, #0xff
+	add	x17, x16, #22
+	b	discard_mask
+discard_mask:
+	add	x18, x17, #23
+	tst	x18, #0x1ff
+	b.eq	failed
+	mov	x19, sp
+	b	sp_mask
+sp_mask:
+	add	x20, x18, #24
+	orr	sp, x20, #0x800
+	b	restore_sp
+restore_sp:
+	mov	sp, x19
 	mov	x0, #4
 	adr	x1, message
 	hlt	#0xf000

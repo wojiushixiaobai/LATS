@@ -74,8 +74,9 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     logic = ["and", "or", "xor", "andc", "orc"]
     expected_regs = logic + ["add"] + logic + ["add", "sub"]
     expected_regs += ["or", "andc", "xor", "and", "andc", "and", "andc"]
+    expected_regs += ["andi", "ori", "xori", "andi"] * 2
     if thread:
-        expected_regs = ["and"] * 64
+        expected_regs = ["andi", "and"] * 64
     if reg_ops != (expected_regs if enabled else []):
         sys.exit(f"enabled={enabled} unexpected register ops: {reg_ops}")
     if thread:
@@ -91,7 +92,10 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     fallback = ("x21,x2,$0x7", "x22,x21,$0x8", "x24,x23,$0x9",
                 "x25,x2,$0xa", "x26,x25,$0xb",
                 "x15,x2,$0x800", "x3,x2,$0x3",
-                "x16,x12,$0x11", "x18,x17,$0x12")
+                "x16,x12,$0x11", "x18,x17,$0x12",
+                "x12,x23,$0x13", "x14,x13,$0x14",
+                "x15,x14,$0x15", "x17,x16,$0x16",
+                "x18,x17,$0x17", "x20,x18,$0x18")
     if not step and (ops != expected or any(
             f" add_i64 {args} " not in trace for args in fallback)):
         sys.exit(f"enabled={enabled} unexpected lowering: {ops}\n{trace}")

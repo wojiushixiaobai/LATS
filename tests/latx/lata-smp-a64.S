@@ -70,6 +70,7 @@ message: .asciz "SMP OK\n"
 .balign 4096
 patch:
 	add	x11, x10, #1
+	and	w11, w11, #0xfff
 	ands	x11, x11, x11
 	b.ne	report
 	b	failed

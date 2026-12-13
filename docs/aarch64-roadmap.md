@@ -85,7 +85,9 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
 
 - **入口与回退**　只接受连续一条或多条 32 位或 64 位
   `ADD/SUB`、`AND/ORR/EOR/BIC/ORN/ANDS/BICS` 后接 `B` 或 `B.cond` 的 TB。
-  仅加减支持立即数，带符号增量限于 -2048 至 2047。寄存器形式要求
+  加减立即数的带符号增量限于 -2048 至 2047。AND、ANDS、ORR、EOR
+  支持解码后不超过 0xfff 的掩码。若前端已将 AND #255 折叠为零扩展，
+  保留整块原始 IR。寄存器形式要求
   移位量为零且不扩展。排除寄存器编号 31（SP 或 ZR）。单步或非零 BTYPE 走原路径。
   [ARM 前端](../target/arm/tcg/translate-a64.c) 在当前 TB 的 TCG 内存池
   中记录连续符合条件的操作与立即数。仅当分支前每条指令都符合条件时，
@@ -93,7 +95,8 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
   中途截断、异常、访存或其他指令均保留整个 TB 的原始 IR，
   例如遇到 EON 或带非零移位量的 EOR 时，前后操作均不改写。
 - **状态与出口**　[LoongArch 后端](../tcg/loongarch64/tcg-target.c.inc)
-  发出 `ADDI.D`、`ADD.D`、`SUB.D`、`AND`、`OR`、`XOR`、`ANDN` 或 `ORN`。
+  发出 `ADDI.D`、`ADD.D`、`SUB.D`、`AND`、`OR`、`XOR`、`ANDN`、
+  `ORN`、`ANDI`、`ORI` 或 `XORI`。
   使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
   每次写 W 寄存器后保留原有的 32 位零扩展，后续指令可直接读取 X 寄存器。
   ANDS 和 BICS 沿用 `gen_logic_CC` 更新 N/Z 并清零 C/V，其他候选不改标志。
@@ -122,7 +125,8 @@ SP、PSTATE。客户机检查内存回读、NZCV、SVC 的 ELR 和异常类别�
 并在同址改写指令后再次执行。
 [双核程序](../tests/latx/lata-smp-a64.S) 经 PSCI 启动 CPU 1。CPU 0 在同一地址
 逐轮更新指令，完成缓存维护后用释放存储发布。CPU 1 获取更新后执行
-`ISB`，运行 ADD、ANDS 和条件分支并回报结果。两种线程模式各对照默认与 IR2 路径，逐轮检查
+`ISB`，运行 ADD、立即数 AND、ANDS 和条件分支并回报结果。
+两种线程模式各对照默认与 IR2 路径，逐轮检查
 64 个结果及候选指令序列。该协议验证跨核失效，不覆盖无同步的并发写入。
 
 ## 可选 LBT 算术标志

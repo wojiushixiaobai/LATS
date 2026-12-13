@@ -1422,7 +1422,7 @@ static void lata_commit_block(DisasContext *s)
     if (s->lata_count == s->base.num_insns - 1) {
         for (LataOp *i = s->lata_ops; i; i = i->prev) {
             i->op->opc = i->opcode;
-            if (i->opcode == INDEX_op_lata_addi) {
+            if (tcg_op_defs[i->opcode].nb_cargs) {
                 tcg_set_insn_param(i->op, 2, i->imm);
             }
         }
@@ -4238,6 +4238,24 @@ static bool gen_rri_log(DisasContext *s, arg_rri_log *a, bool set_cc,
     tcg_rn = cpu_reg(s, a->rn);
 
     fn(tcg_rd, tcg_rn, imm);
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (lata_candidate(s) && a->rd != 31 && a->rn != 31 && imm <= 0xfff) {
+        /* Only rewrite three-argument ops, not e.g. ext8u for AND #255. */
+        switch (tcg_last_op()->opc) {
+        case INDEX_op_and_i64:
+            lata_record(s, INDEX_op_lata_andi, imm);
+            break;
+        case INDEX_op_or_i64:
+            lata_record(s, INDEX_op_lata_ori, imm);
+            break;
+        case INDEX_op_xor_i64:
+            lata_record(s, INDEX_op_lata_xori, imm);
+            break;
+        default:
+            break;
+        }
+    }
+#endif
     if (set_cc) {
         gen_logic_CC(a->sf, tcg_rd);
     }
