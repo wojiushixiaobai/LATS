@@ -6,6 +6,7 @@
 
 
 make_configure=0
+system_target=x86_64-softmmu
 jobs=$(nproc)
 
 build_enable_modules=0
@@ -56,7 +57,7 @@ check_host_deps() {
         missing="$missing python3-setuptools"
     fi
 
-    if [ "$make_configure" -eq 1 ]; then
+    if [ "$make_configure" -eq 1 ] && [ "$system_target" = x86_64-softmmu ]; then
         if ! pkg-config --print-errors --exists pixman-1; then
             missing="$missing libpixman-1-dev"
         fi
@@ -82,6 +83,7 @@ check_host_deps() {
 help() {
     echo "Usage:"
     echo "  -c              [configure]"
+    echo "                  aarch64   : AArch64 system emulation with TCG"
     echo "                  rel       : release"
     echo "                  def       : default"
     echo "                  rr        : default + record replay"
@@ -152,6 +154,12 @@ afterparseArgs() {
     if [ "$BUILDCFG" = "def" ] ; then
         make_configure=1
         BUILDIR="build"
+    elif [ "$BUILDCFG" = "aarch64" ] ; then
+        make_configure=1
+        system_target=aarch64-softmmu
+        BUILDIR="build-aarch64"
+        LATSENABLE=""
+        LATSOPT=""
     elif [ "$BUILDCFG" = "rel" ] ; then
         make_configure=1
         LATSENABLE="${LATSENABLE} --enable-latx-ndebug"
@@ -269,7 +277,7 @@ afterparseArgs() {
 
     if [ $build_print_config -eq 1 ] ; then
         if [ $make_configure -eq 1 ] ; then
-            echo ../configure --target-list=x86_64-softmmu ${LATSENABLE} ${LATSDISABLE} ${LATSOPT} ${LATSRR}
+            echo ../configure --target-list="$system_target" ${LATSENABLE} ${LATSDISABLE} ${LATSOPT} ${LATSRR}
         fi
         if [ $make_configure -eq 2 ] ; then
             echo ../configure --target-list=x86_64-linux-user ${LATSENABLE} ${LATSDISABLE} ${LATSOPT}
@@ -288,7 +296,7 @@ make_cmd() {
     cd "./$BUILDIR"
 
     if [ $make_configure -eq 1 ] ; then
-        ../configure --target-list=x86_64-softmmu \
+        ../configure --target-list="$system_target" \
             ${LATSENABLE} ${LATSDISABLE} ${LATSOPT} ${LATSRR}
     fi
 

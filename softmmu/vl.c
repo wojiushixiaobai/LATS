@@ -137,9 +137,11 @@
 #include "sysemu/reset.h"
 #include "qemu/guest-random.h"
 #include "qemu/keyval.h"
+#ifndef CONFIG_LATS_AARCH64
 
 #include "hamt-cpu.h"
 
+#endif
 #define MAX_VIRTIO_CONSOLES 1
 
 typedef struct BlockdevOptionsQueueEntry {
@@ -506,6 +508,7 @@ static QemuOptsList qemu_action_opts = {
     },
 };
 
+#ifndef CONFIG_LATS_AARCH64
 static QemuOptsList qemu_opt_bql_opts = {
     .name = "optbql",
     .implied_opt_name = "waitn",
@@ -522,6 +525,7 @@ static QemuOptsList qemu_opt_bql_opts = {
 
 void optbql_parse_options(QemuOpts *opts);
 
+#endif
 const char *qemu_get_vm_name(void)
 {
     return qemu_name;
@@ -890,9 +894,8 @@ static MachineClass *find_default_machine(GSList *machines)
 #include "latx-version.h"
 static void version(void)
 {
-#if 0
-    printf("QEMU emulator version " QEMU_FULL_VERSION "\n"
-           QEMU_COPYRIGHT "\n");
+#ifdef CONFIG_LATS_AARCH64
+    printf("LATS AArch64 " QEMU_FULL_VERSION "-" LATX_VERSION "\n");
 #else
     printf("LATX-SYS " QEMU_FULL_VERSION"-"LATX_VERSION"\n");
 #endif
@@ -2047,9 +2050,11 @@ static void qemu_resolve_machine_memdev(void)
             error_report("Memory backend '%s' not found", ram_memdev_id);
             exit(EXIT_FAILURE);
         }
+#ifndef CONFIG_LATS_AARCH64
         host_memory_backend_prepare(MEMORY_BACKEND(backend),
                                     LATX_BACKEND_GUEST_RAM, 0, &error_fatal);
 
+#endif
         if (!have_custom_ram_size) {
             backend_size = object_property_get_uint(backend, "size",  &error_abort);
             current_machine->ram_size = backend_size;
@@ -2616,8 +2621,10 @@ static void qemu_init_board(void)
     /* From here on we enter MACHINE_PHASE_INITIALIZED.  */
     machine_run_board_init(current_machine, mem_path, &error_fatal);
 
+#ifndef CONFIG_LATS_AARCH64
     hamt_cpus_num = current_machine->smp.max_cpus;
 
+#endif
     drive_check_orphaned();
 
     realtime_init();
@@ -2737,6 +2744,7 @@ void qmp_x_exit_preconfig(Error **errp)
     }
 }
 
+#ifndef CONFIG_LATS_AARCH64
 static QemuOptsList qemu_rrtrace_opts = {
     .name = "rrtrace",
     .implied_opt_name = "mode",
@@ -2996,19 +3004,23 @@ extern int option_aot_verify;
 extern int check_aot_verify_mode(int argc, char **argv);
 extern int run_aot_verify_mode(int argc, char **argv, int verify_idx);
 
+#endif
 void qemu_init(int argc, char **argv)
 {
     QemuOpts *opts;
     QemuOpts *icount_opts = NULL, *accel_opts = NULL;
+#ifndef CONFIG_LATS_AARCH64
     QemuOpts *rrtrace_opts;
     QemuOpts *latx_opts;
     QemuOpts *optbql_opts;
+#endif
     QemuOptsList *olist;
     int optind;
     const char *optarg;
     MachineClass *machine_class;
     bool userconfig = true;
     FILE *vmstate_dump_file = NULL;
+#ifndef CONFIG_LATS_AARCH64
 
     if (argc == 2 && !strcmp(argv[1], "--aot-runtime-info")) {
         exit(aot_runtime_info());
@@ -3027,6 +3039,7 @@ void qemu_init(int argc, char **argv)
         }
     }
 
+#endif
     qemu_add_opts(&qemu_drive_opts);
     qemu_add_drive_opts(&qemu_legacy_drive_opts);
     qemu_add_drive_opts(&qemu_common_drive_opts);
@@ -3041,8 +3054,10 @@ void qemu_init(int argc, char **argv)
     qemu_add_opts(&qemu_global_opts);
     qemu_add_opts(&qemu_mon_opts);
     qemu_add_opts(&qemu_trace_opts);
+#ifndef CONFIG_LATS_AARCH64
     qemu_add_opts(&qemu_rrtrace_opts);
     qemu_add_opts(&qemu_latx_opts);
+#endif
     qemu_plugin_add_opts();
     qemu_add_opts(&qemu_option_rom_opts);
     qemu_add_opts(&qemu_accel_opts);
@@ -3060,9 +3075,15 @@ void qemu_init(int argc, char **argv)
     qemu_add_opts(&qemu_semihosting_config_opts);
     qemu_add_opts(&qemu_fw_cfg_opts);
     qemu_add_opts(&qemu_action_opts);
+#ifdef CONFIG_LATS_AARCH64
+    module_call_init(MODULE_INIT_OPTS);
+
+    error_init(argv[0]);
+#else
     qemu_add_opts(&qemu_opt_bql_opts);
     module_call_init(MODULE_INIT_OPTS);
 
+#endif
     qemu_init_exec_dir(argv[0]);
 
     qemu_init_arch_modules();
@@ -3771,6 +3792,7 @@ void qemu_init(int argc, char **argv)
             case QEMU_OPTION_trace:
                 trace_opt_parse(optarg);
                 break;
+#ifndef CONFIG_LATS_AARCH64
             case QEMU_OPTION_rrtrace:
                 rrtrace_opts = qemu_opts_parse_noisily(qemu_find_opts("rrtrace"),
                                                        optarg, true);
@@ -3786,6 +3808,7 @@ void qemu_init(int argc, char **argv)
                                                        optarg, true);
                 optbql_parse_options(optbql_opts);
                 break;
+#endif
             case QEMU_OPTION_plugin:
                 qemu_plugin_opt_parse(optarg, &plugin_list);
                 break;
@@ -3907,6 +3930,7 @@ void qemu_init(int argc, char **argv)
      */
     loc_set_none();
 
+#ifndef CONFIG_LATS_AARCH64
     latx_parse_env_options();
     latxs_options_init2();
 
@@ -3919,6 +3943,7 @@ void qemu_init(int argc, char **argv)
         }
     }
 
+#endif
     qemu_validate_options(machine_opts_dict);
     qemu_process_sugar_options();
 
@@ -3973,7 +3998,9 @@ void qemu_init(int argc, char **argv)
      * after qemu_apply_machine_options.
      */
     configure_accelerators(argv[0]);
+#ifndef CONFIG_LATS_AARCH64
     latxs_verbose_tcg_options();
+#endif
     phase_advance(PHASE_ACCEL_CREATED);
 
     /*

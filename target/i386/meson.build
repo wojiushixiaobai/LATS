@@ -30,8 +30,10 @@ subdir('whpx')
 subdir('nvmm')
 subdir('hvf')
 subdir('tcg')
-subdir('latx')
-subdir('hamt')
+if 'CONFIG_LATS_AARCH64' not in config_host
+  subdir('latx')
+  subdir('hamt')
+endif
 
 target_arch += {'i386': i386_ss}
 target_softmmu_arch += {'i386': i386_system_ss}
