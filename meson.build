@@ -3975,7 +3975,11 @@ subdir('tools')
 subdir('pc-bios')
 subdir('docs')
 #subdir('tests')
-if is_variable('capStone')
+if 'CONFIG_LATS_AARCH64' in config_host
+  test('test-aarch64-tcg', python,
+       args: [files('tests/latx/test-aarch64-tcg.py'), emulators['lats-aarch64']],
+       suite: ['unit'])
+elif is_variable('capStone')
   subdir('tests/latx')
 endif
 if gtk.found()
