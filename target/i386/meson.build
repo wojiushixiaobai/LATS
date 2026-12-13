@@ -30,7 +30,7 @@ subdir('whpx')
 subdir('nvmm')
 subdir('hvf')
 subdir('tcg')
-if 'CONFIG_LATS_AARCH64' not in config_host
+if 'CONFIG_LATS_X86_64' in config_host
   subdir('latx')
   subdir('hamt')
 endif

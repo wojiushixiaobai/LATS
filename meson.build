@@ -3989,7 +3989,7 @@ if 'CONFIG_LATS_AARCH64' in config_host
                 emulators['lats-aarch64']],
          timeout: 40, suite: ['unit'])
   endif
-elif is_variable('capStone')
+elif 'CONFIG_LATS_X86_64' in config_host and is_variable('capStone')
   subdir('tests/latx')
 endif
 if gtk.found()

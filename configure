@@ -1268,13 +1268,47 @@ else
     done
 fi
 
-# The LATX linker script and code cache are specific to x86 guests.
-if test "$target_list" = "aarch64-softmmu"; then
+# LATS guest-specific build paths are selected only for a single
+# explicit target. The code cache, TCG context and TB layout are
+# shared by the whole build directory, so mixed target lists cannot
+# be isolated correctly; reject them instead of silently selecting
+# one guest's paths. Other single targets get neither macro and use
+# the generic TCG paths; they must not inherit x86 assumptions
+# merely because AArch64 was not selected.
+case "$target_list" in
+  *" "*)
+    error_exit "LATS requires a single target per build directory" \
+      "build each guest separately, e.g. --target-list=aarch64-softmmu" \
+      "or --target-list=x86_64-softmmu"
+    ;;
+esac
+lats_aarch64=no
+lats_x86_64=no
+case "$target_list" in
+  aarch64-softmmu)
     lats_aarch64=yes
     victim_tlb=yes
-else
-    lats_aarch64=no
+    ;;
+  x86_64-softmmu|x86_64-linux-user)
+    lats_x86_64=yes
+    # The LATX linker script and code cache are specific to x86 guests.
     EXTRA_LDFLAGS="$latx_ldflags $EXTRA_LDFLAGS"
+    ;;
+esac
+
+# LATX optimization options assume the x86_64 guest build paths above.
+# Reject them for other target selections instead of silently enabling
+# code that expects CONFIG_LATS_X86_64.
+if test "$lats_x86_64" != yes; then
+  for latx_option in latx_tcg_mode latx_rr latx_profiler latx_opt \
+      latx_opt_tu latx_opt_nofp latx_opt_eflags latx_opt_bql \
+      latx_opt_mmio_lockless latx_hack_mem latx_debug latx_debug_aot \
+      latx_ndebug latx_tb_exec_trace latx_print; do
+    if test "$(eval echo \$$latx_option)" = yes; then
+      error_exit "--enable-latx-* options require a single" \
+        "x86_64-softmmu or x86_64-linux-user target"
+    fi
+  done
 fi
 
 # see if system emulation was really requested
@@ -1839,6 +1873,9 @@ echo >> $config_host_mak
 echo all: >> $config_host_mak
 if test "$lats_aarch64" = yes; then
   echo "CONFIG_LATS_AARCH64=y" >> $config_host_mak
+fi
+if test "$lats_x86_64" = yes; then
+  echo "CONFIG_LATS_X86_64=y" >> $config_host_mak
 fi
 
 if test "$debug_tcg" = "yes" ; then
