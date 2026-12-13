@@ -92,6 +92,8 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     # Check dependent writes and both versions of the patched block.
     ops = re.findall(r"^ lata_addi (\S+)", trace, re.MULTILINE)
     reg_ops = re.findall(r"^ lata_(?!addi )([a-z]+) ", trace, re.MULTILINE)
+    if step and (ops or reg_ops):
+        sys.exit(f"{enabled=} unexpected single-instruction LATA ops")
     logic = ["and", "or", "xor", "andc", "orc"]
     expected_regs = logic + ["add"] + logic + ["add", "sub"]
     expected_regs += ["or", "andc", "xor", "and", "andc", "and", "andc"]
@@ -101,7 +103,7 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         expected_regs = ["andi", "and"] * 64
         # The report TB is translated once after the first patch.
         expected_regs.insert(2, "andi")
-    if reg_ops != (expected_regs if enabled else []):
+    if reg_ops != (expected_regs if enabled and not step else []):
         sys.exit(f"enabled={enabled} unexpected register ops: {reg_ops}")
     if thread:
         expected = [f"x11,x10,${i:#x}" for i in range(1, 65)] if enabled else []
@@ -197,13 +199,10 @@ def build_vectors(path):
 with tempfile.TemporaryDirectory() as directory:
     kernel = Path(directory) / "guest.elf"
     build_guest(kernel, "lata-a64.S")
+    modes = list(product((False, True), repeat=3))
     for step in (False, True):
         baseline = run_guest(kernel, False, step=step)
-        modes = [(False, True, False), (False, False, True)]
-        if not step:
-            modes += [(True, False, False), (True, True, False),
-                      (True, True, True)]
-        for enabled, lbt, cmpbr in modes:
+        for enabled, lbt, cmpbr in modes[1:]:
             candidate = run_guest(kernel, enabled, lbt=lbt, step=step,
                                   cmpbr=cmpbr)
             pairs = zip_longest(baseline, candidate)
@@ -215,11 +214,10 @@ with tempfile.TemporaryDirectory() as directory:
                   f"{len(baseline)} TBs matched")
     build_guest(kernel, "lata-smp-a64.S")
     for thread in ("single", "multi"):
-        for enabled in (False, True):
-            for lbt, cmpbr in [(False, False), (True, False), (False, True)]:
-                run_guest(kernel, enabled, thread, lbt=lbt, cmpbr=cmpbr)
-                print(f"{thread=} {enabled=} {lbt=} {cmpbr=} "
-                      "64 patches verified")
+        for enabled, lbt, cmpbr in modes:
+            run_guest(kernel, enabled, thread, lbt=lbt, cmpbr=cmpbr)
+            print(f"{thread=} {enabled=} {lbt=} {cmpbr=} "
+                  "64 patches verified")
     count = build_vectors(kernel.with_name("nzcv.bin"))
     build_guest(kernel, "lata-nzcv-a64.S")
     for lbt in (False, True):

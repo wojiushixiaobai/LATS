@@ -160,8 +160,9 @@ TCG 操作内连续发出 ARMMTFLAG、ARMADC.W 或 X86ADC.D、ARMMFFLAG。
 沿用原 TCG。
 
 运行 `meson test -C build-aarch64 test-aarch64-lata --print-errorlogs`
-可对照三个开关的组合、单指令 TB、同步异常返回和双核改码。性能需按
-负载单独测量。
+普通 TB 和单指令 TB 均覆盖三个开关的八种组合，逐块与纯 TCG 对照，
+包括同步异常返回。双核单线程和多线程模式每种组合各验证 64 次改码。
+性能需按负载单独测量。
 
 [算术检查程序](../tests/latx/lata-nzcv-a64.S) 逐项核对 Python 整数模型
 生成的 W/X ADDS、SUBS、ADCS、SBCS 结果与 NZCV，并用 ADC 检查进位。
