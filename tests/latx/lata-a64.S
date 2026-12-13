@@ -539,6 +539,22 @@ imm_flags:
 	b.cs	failed
 	cmn	x16, #4095
 	mrs	x19, nzcv
+	mov	x0, #-1
+	mov	x1, #1
+	msr	nzcv, xzr
+	b	carry_chain
+carry_chain:
+	adcs	w0, w0, w1
+	sbcs	x1, xzr, x1
+	mrs	x2, nzcv
+	adcs	x1, x1, xzr
+	b.cs	failed
+	sbcs	w3, wzr, wzr
+	mrs	x4, nzcv
+	adcs	xzr, x1, x1
+	svc	#42
+	adc	x5, xzr, xzr
+	cbz	x5, failed
 	b	checked
 
 .data

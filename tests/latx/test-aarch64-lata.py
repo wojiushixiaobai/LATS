@@ -55,15 +55,16 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         widths.add("0")
         if hwcap & (1 << 10):
             widths.add("1")
-    matches = re.findall(r"^ lbt_(add|sub) .*?,\$0x([01]) ", trace, re.M)
+    matches = re.findall(r"^ lbt_(add|sub|adc) .*?,\$0x([01]) ", trace, re.M)
     ops = set(matches)
     expected = {(op, width) for width in widths
-                for op in (["sub"] if thread else ["add", "sub"])}
+                for op in (["sub"] if thread else ["add", "sub", "adc"])}
     if ops != expected:
         sys.exit(f"{lbt=} {thread=} {ops=} {expected=}")
 
     if vectors:
-        if any(matches.count(op) != 13 for op in expected):
+        if any(matches.count(op) != (4 if op[0] == "adc" else 13)
+               for op in expected):
             sys.exit(f"{lbt=} unexpected operand coverage: {matches}")
         return
 
@@ -145,15 +146,18 @@ def build_guest(kernel, name):
     )
 
 
-def arithmetic(lhs, rhs, bits, sub):
+def arithmetic(lhs, rhs, bits, sub, carry_in=None):
     modulus = 1 << bits
     sign = modulus >> 1
     a, b = lhs % modulus, rhs % modulus
-    result = (a - b if sub else a + b) % modulus
-    carry = a >= b if sub else a + b >= modulus
+    # SBC subtracts one extra unit when the incoming C is clear.
+    adjust = 0 if carry_in is None else carry_in - int(sub)
+    wide = (a - b if sub else a + b) + adjust
+    result = wide % modulus
+    carry = wide >= 0 if sub else wide >= modulus
     # Overflow means the exact signed result is outside the signed range.
     sa, sb = (a ^ sign) - sign, (b ^ sign) - sign
-    exact = sa - sb if sub else sa + sb
+    exact = (sa - sb if sub else sa + sb) + adjust
     overflow = not -sign <= exact < sign
     flags = ((result >= sign) << 31 | (result == 0) << 30 |
              carry << 29 | overflow << 28)
@@ -183,8 +187,10 @@ def build_vectors(path):
                     for rhs in (b, b << last, high, -high, *extended,
                                 0, 4095, 4095 << 12):
                         values.extend(arithmetic(a, rhs, bits, sub))
+                for sub, carry in product((False, True), (0, 1)):
+                    values.extend(arithmetic(a, b, bits, sub, carry))
             msg = f"#{index} {a:016x} {b:016x}\n".encode()
-            out.write(struct.pack("<106Q48s", *values, msg))
+            out.write(struct.pack("<122Q48s", *values, msg))
     return len(pairs)
 
 
@@ -218,4 +224,4 @@ with tempfile.TemporaryDirectory() as directory:
     build_guest(kernel, "lata-nzcv-a64.S")
     for lbt in (False, True):
         run_guest(kernel, False, lbt=lbt, vectors=True)
-        print(f"{lbt=} {count * 52} arithmetic results and NZCV verified")
+        print(f"{lbt=} {count * 60} arithmetic results and NZCV verified")

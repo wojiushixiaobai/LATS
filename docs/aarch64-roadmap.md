@@ -146,17 +146,25 @@ LBT_ARM，X 还需要 LBT_X86。能力不足时对应宽度继续使用原 TCG�
 的字段约定立即更新软件状态。NF 和 VF 只使用符号位，分别取快照低
 32 位及其左移 3 位的结果。ZF 取 bit 30 的反值，CF 取 bit 29，
 减法将借位取反得到架构 C。数值和 W 零扩展沿用 TCG。
-不跨指令复用宿主标志。带进位运算保持原路径。
+不跨指令复用宿主标志。
+
+同一开关也适用于 ADCS 和 SBCS。每次从软件 CF 读取旧进位，在单个
+TCG 操作内连续发出 ARMMTFLAG、ARMADC.W 或 X86ADC.D、ARMMFFLAG。
+数值计算用完旧进位后才更新软件 NZCV。SBCS 沿用
+[补码加法](https://github.com/lat-opensource/lata/blob/a916b7af70240589ae8ab68f1f68d51f3a34ebc2/target/arm/lata/translator/translate-a64.c#L6820-L6835)
+的 `lhs + ~rhs + C` 语义，导出的 C 已表示无借位。不改标志的 ADC、SBC
+沿用原 TCG。
 
 运行 `meson test -C build-aarch64 test-aarch64-lata --print-errorlogs`
 可对照三个开关的组合、单指令 TB、同步异常返回和双核改码。性能需按
 负载单独测量。
 
 [算术检查程序](../tests/latx/lata-nzcv-a64.S) 逐项核对 Python 整数模型
-生成的 W/X ADDS、SUBS 结果与 NZCV，并通过 ADC 检查进位输入。
+生成的 W/X ADDS、SUBS、ADCS、SBCS 结果与 NZCV，并用 ADC 检查进位。
 测试包含 12 个边界值的笛卡尔积和固定种子的 1024 对输入。覆盖无移位、
 三种最大移位量、8/16/32 位源的符号扩展和零扩展，以及零、4095、
-4095 左移 12 位三种立即数。每次运行核对 60736 项，W 写回检查整个 X 寄存器。遇到首个差异时打印从 0 开始的
+4095 左移 12 位三种立即数。ADCS、SBCS 各检查两种进位输入。
+每次运行核对 70080 项，W 写回检查整个 X 寄存器。遇到首个差异时打印从 0 开始的
 输入编号和两个十六进制操作数。
 
 ## 相邻 CMP 和条件指令

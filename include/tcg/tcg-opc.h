@@ -306,6 +306,7 @@ DEF(last_generic, 0, 0, 0, TCG_OPF_NOT_PRESENT)
 #ifdef TCG_TARGET_HAS_lata_ir2
 DEF(lbt_add, 1, 2, 1, IMPL64)
 DEF(lbt_sub, 1, 2, 1, IMPL64)
+DEF(lbt_adc, 1, 3, 1, IMPL64)
 DEF(lata_addi, 1, 1, 1, IMPL64)
 DEF(lata_andi, 1, 1, 1, IMPL64)
 DEF(lata_ori, 1, 1, 1, IMPL64)

@@ -11,7 +11,11 @@ next:
 	add	x9, x10, #16
 	.set	offset, 16
 	.macro	check op, dst, lhs, rhs, shift, amount
+	.ifb	\shift
+	\op	\dst, \lhs, \rhs
+	.else
 	\op	\dst, \lhs, \rhs, \shift #\amount
+	.endif
 	mrs	x3, nzcv
 	adc	x7, xzr, xzr
 	ldp	x4, x5, [x9], #16
@@ -39,6 +43,13 @@ next:
 	check	\op, \dst, \lhs, #0, lsl, 0
 	check	\op, \dst, \lhs, #4095, lsl, 0
 	check	\op, \dst, \lhs, #4095, lsl, 12
+	.endr
+	mov	x6, #0x20000000
+	.irp	op, adcs, sbcs
+	msr	nzcv, xzr
+	check	\op, \dst, \lhs, \rhs
+	msr	nzcv, x6
+	check	\op, \dst, \lhs, \rhs
 	.endr
 	.endm
 	width	w2, w0, w1, 31

@@ -4052,6 +4052,20 @@ static void lata_record(DisasContext *s, TCGOpcode opcode, int imm)
     s->lata_ops = entry;
     s->lata_count++;
 }
+
+static void gen_lbt_set_nzcv(TCGv_i64 flags, bool borrow)
+{
+    /* Only bit 31 is significant in NF and VF. ZF is zero for Z. */
+    tcg_gen_extrl_i64_i32(cpu_NF, flags);
+    tcg_gen_shli_i32(cpu_VF, cpu_NF, 3);
+    tcg_gen_extract_i32(cpu_ZF, cpu_NF, 30, 1);
+    tcg_gen_xori_i32(cpu_ZF, cpu_ZF, 1);
+    tcg_gen_extract_i32(cpu_CF, cpu_NF, 29, 1);
+    if (borrow) {
+        /* Direct SUB reports borrow. AArch64 C means no borrow. */
+        tcg_gen_xori_i32(cpu_CF, cpu_CF, 1);
+    }
+}
 #endif
 
 static void gen_add_sub_cc(DisasContext *s, bool sf, bool sub_op, int rd,
@@ -4067,15 +4081,8 @@ static void gen_add_sub_cc(DisasContext *s, bool sf, bool sub_op, int rd,
         tcg_gen_op4i_i64(sub_op ? INDEX_op_lbt_sub : INDEX_op_lbt_add,
                          flags, lhs, rhs, sf);
 
-        /* Only bit 31 is significant in NF and VF. ZF is zero for Z. */
-        tcg_gen_extrl_i64_i32(cpu_NF, flags);
-        tcg_gen_shli_i32(cpu_VF, cpu_NF, 3);
-        tcg_gen_extract_i32(cpu_ZF, cpu_NF, 30, 1);
-        tcg_gen_xori_i32(cpu_ZF, cpu_ZF, 1);
-        tcg_gen_extract_i32(cpu_CF, cpu_NF, 29, 1);
+        gen_lbt_set_nzcv(flags, sub_op);
         if (sub_op) {
-            /* Direct SUB reports borrow. AArch64 C means no borrow. */
-            tcg_gen_xori_i32(cpu_CF, cpu_CF, 1);
             tcg_gen_sub_i64(result, lhs, rhs);
         } else {
             tcg_gen_add_i64(result, lhs, rhs);
@@ -4921,6 +4928,21 @@ static void disas_adc_sbc(DisasContext *s, uint32_t insn)
         tcg_y = cpu_reg(s, rm);
     }
 
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (setflags && lbt_nzcv_bits >= (sf ? 64 : 32)) {
+        TCGv_i64 carry = tcg_temp_new_i64();
+        TCGv_i64 flags = tcg_temp_new_i64();
+
+        tcg_gen_extu_i32_i64(carry, cpu_CF);
+        tcg_gen_shli_i64(carry, carry, 29);
+        tcg_gen_op5i_i64(INDEX_op_lbt_adc, flags, tcg_rn, tcg_y, carry, sf);
+        /* Consume the old C before committing the new result flags. */
+        gen_adc(sf, tcg_rd, tcg_rn, tcg_y);
+        /* SBCS uses lhs + ~rhs + C, so its carry is already no-borrow. */
+        gen_lbt_set_nzcv(flags, false);
+        return;
+    }
+#endif
     if (setflags) {
         gen_adc_CC(sf, tcg_rd, tcg_rn, tcg_y);
     } else {

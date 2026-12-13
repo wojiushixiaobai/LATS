@@ -29,4 +29,7 @@ C_O1_I2(r, 0, rZ)
 C_O1_I2(r, rZ, ri)
 C_O1_I2(r, rZ, rJ)
 C_O1_I2(r, rZ, rZ)
+#ifdef TCG_TARGET_HAS_lata_ir2
+C_O1_I3(r, rZ, rZ, rZ)
+#endif
 C_O1_I4(r, rZ, rJ, rZ, rZ)

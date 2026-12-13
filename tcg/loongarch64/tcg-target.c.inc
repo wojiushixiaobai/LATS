@@ -1331,12 +1331,22 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
         break;
 #ifdef TCG_TARGET_HAS_lata_ir2
     case INDEX_op_lbt_add:
-    case INDEX_op_lbt_sub: {
-        bool sub = opc == INDEX_op_lbt_sub;
-        LataOpcode op = args[3] ? (sub ? LISA_X86SUB_D : LISA_X86ADD_D)
-                                : (sub ? LISA_ARMSUB_W : LISA_ARMADD_W);
+    case INDEX_op_lbt_sub:
+    case INDEX_op_lbt_adc: {
+        LataOpcode op;
 
-        /* Keep the flag producer and snapshot in one lowering. */
+        /* Seed, compute and snapshot flags without intervening TCG ops. */
+        if (opc == INDEX_op_lbt_adc) {
+            tcg_out32(s, lata_assemble(&(LataInsn){
+                .opcode = LISA_ARMMTFLAG,
+                .operands = { args[3], 0x39 },
+            }));
+            op = args[4] ? LISA_X86ADC_D : LISA_ARMADC_W;
+        } else if (opc == INDEX_op_lbt_sub) {
+            op = args[3] ? LISA_X86SUB_D : LISA_ARMSUB_W;
+        } else {
+            op = args[3] ? LISA_X86ADD_D : LISA_ARMADD_W;
+        }
         tcg_out32(s, lata_assemble(&(LataInsn){
             .opcode = op,
             /* AL for ARM, no condition operand for x86. */
@@ -1654,6 +1664,8 @@ static TCGConstraintSetIndex tcg_target_op_def(TCGOpcode op)
     case INDEX_op_lbt_add:
     case INDEX_op_lbt_sub:
         return C_O1_I2(r, rZ, rZ);
+    case INDEX_op_lbt_adc:
+        return C_O1_I3(r, rZ, rZ, rZ);
     case INDEX_op_lata_addi:
     case INDEX_op_lata_andi:
     case INDEX_op_lata_ori:
