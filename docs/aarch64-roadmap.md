@@ -8,8 +8,8 @@ TCG 执行基线，再逐步验证 LATA 翻译结果。构建方法见
 
 `aarch64` 分支从 LATS `d92d6e67` 开始，通用执行路径参考
 [QEMU 8.1.5](https://github.com/qemu/qemu/tree/v8.1.5)。
-使用 ARM 前端、LoongArch TCG 后端和 SoftMMU。LATA 原生翻译、Linux
-启动和 Android 兼容性均未完成验证。
+使用 ARM 前端、LoongArch TCG 后端和 SoftMMU。已验证 Debian arm64
+安装镜像的 initramfs 用户态启动。LATA 原生翻译和 Android 兼容性尚未验证。
 
 - `configure` 只在单独配置 `aarch64-softmmu` 时启用
   `CONFIG_LATS_AARCH64`。代码缓存和 TCG 上下文由整个构建目录共享，
@@ -31,6 +31,38 @@ TCG 执行基线，再逐步验证 LATA 翻译结果。构建方法见
 
 阶段 1 和 2 可独立推进。阶段 3 先以裸机用例验证翻译边界，再复用
 阶段 2 的 Linux 镜像排查系统行为差异。Android 启动与应用兼容性另行评估。
+
+## Linux 启动基线
+
+使用 [Debian 官方 DVD 镜像](https://cdimage.debian.org/debian-cd/) 中的
+`debian-13.8.0-arm64-DVD-1.iso`（20261121-09:47）。使用发行版预编译的
+`6.12.117+deb13-arm64` 内核和安装器 initramfs。完整配置取自同盘
+`pool/main/l/linux-signed-arm64/linux-image-6.12.117+deb13-arm64_6.12.117-1_arm64.deb`
+中的 `boot/config-6.12.117+deb13-arm64`，启用 SMP、4 KiB 页及 ARM 架构定时器。
+
+以下为 SHA-256 校验值。脚本校验内核与原始 initramfs，并打印追加测试程序后的哈希。
+
+```text
+3a58d90491353ab3f9a84b7b37a6bd8a0dab7ae096f910f5cd9a3cc9f9a6ece0  debian-13.8.0-arm64-DVD-1.iso
+0c57da85c644612106cba32d3528151c73b752ad72eb0f20b898f677406e5e65  install.a64/vmlinuz
+25043bd5f0cc587aa7d55ba2f2e2a26df72bcbd82accb8905c0435439a9e501b  install.a64/initrd.gz
+9262ff03af4f202d43819e3b322d64cc0b268937001cb6fb0821bf4c30177a13  boot/config-6.12.117+deb13-arm64
+```
+
+从仓库根目录执行，需 Bash、bsdtar、GNU cpio、gzip 和 GNU coreutils。
+将 `ISO` 设为本地镜像路径。此项单独运行，不加入默认 Meson 测试。
+
+```bash
+ISO=/path/to/debian-13.8.0-arm64-DVD-1.iso
+tests/latx/test-aarch64-linux.sh build-aarch64/lats-aarch64 "$ISO" >linux.log 2>&1
+```
+
+[启动脚本](../tests/latx/test-aarch64-linux.sh) 依次配置 1、2 个 vCPU，
+每次限时 180 秒。[用户态探针](../tests/latx/aarch64-linux-init.sh)
+作为 PID 1 执行。串口应显示在线 CPU 为 `0` 和 `0-1`，休眠一秒后
+uptime 增长，每个 CPU 都收到 `arch_timer` 中断。复制并逐字节比较
+1 MiB 随机数据后输出 `Memory OK`，最后打印 `reboot: Power down`，
+模拟器退出码为 0。未挂载磁盘根文件系统，未执行安装程序。
 
 ## LATA 接入边界
 
