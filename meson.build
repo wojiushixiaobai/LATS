@@ -3979,6 +3979,10 @@ if 'CONFIG_LATS_AARCH64' in config_host
   test('test-aarch64-tcg', python,
        args: [files('tests/latx/test-aarch64-tcg.py'), emulators['lats-aarch64']],
        suite: ['unit'])
+  test('test-aarch64-softmmu', python,
+       args: [files('tests/latx/test-aarch64-softmmu.py'),
+              emulators['lats-aarch64']],
+       timeout: 40, suite: ['unit'])
 elif is_variable('capStone')
   subdir('tests/latx')
 endif

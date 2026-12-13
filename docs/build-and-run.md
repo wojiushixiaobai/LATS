@@ -34,11 +34,18 @@ sudo apt install -y git make gcc g++ pkg-config python3 python3-venv \
 ```bash
 ./latxbuild/build.sh -c aarch64 -j"$(nproc)"
 ./build-aarch64/lats-aarch64 --version
-meson test -C build-aarch64 test-aarch64-tcg
+meson test -C build-aarch64 test-aarch64-tcg test-aarch64-softmmu
 ```
 
 测试在 `virt` 机器上执行 AArch64 裸机代码，通过半主机接口输出
 `AArch64 OK` 并退出。使用独立构建目录，不与 x86 目标混合配置。
+
+`test-aarch64-softmmu` 使用支持 AArch64 的 Clang 和 LLD 将
+`tests/latx/softmmu-a64.S` 临时链接到 `0x40080000`。缺少 `clang` 或
+`ld.lld` 时仅跳过此项。测试配置两个 vCPU，仅启动核运行，分别在
+单线程和多线程 TCG 下检查跨页读写、5000 次循环与 `LDXR/STXR` 递增。
+两次均须输出 `SoftMMU OK` 并在 10 秒内以状态码 0 退出。
+
 后续计划见 [AArch64 系统级翻译路线图](aarch64-roadmap.md)。
 
 ## 2. 编译 LATS
