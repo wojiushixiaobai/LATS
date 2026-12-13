@@ -11,9 +11,15 @@ TCG 执行基线，再逐步验证 LATA 翻译结果。构建方法见
 使用 ARM 前端、LoongArch TCG 后端和 SoftMMU。已验证 Debian arm64
 安装镜像的 initramfs 用户态启动。已试验整数块指令选择，尚未接入完整 LATA 引擎或验证 Android。
 
-- `configure` 只在单独配置 `aarch64-softmmu` 时启用
-  `CONFIG_LATS_AARCH64`。代码缓存和 TCG 上下文由整个构建目录共享，
-  因此 x86 和 AArch64 使用独立目录。
+- `configure` 按明确的单目标选择生成配置宏：单独配置
+  `aarch64-softmmu` 时启用 `CONFIG_LATS_AARCH64`，单独配置
+  `x86_64-softmmu` 或 `x86_64-linux-user` 时启用
+  `CONFIG_LATS_X86_64`，其他单目标两者都不启用并走通用 TCG
+  路径，混合目标因共享布局无法正确隔离而在 `configure` 明确报错。
+  共享编译单元看不到 `TARGET_*` 宏，故保留双宏正向选择；
+  LATX 链接脚本与 `--enable-latx-*` 优化开关只在 x86_64 选择下
+  生效。代码缓存和 TCG 上下文由整个构建目录共享，因此 x86 和
+  AArch64 使用独立目录。
 - `tcg/` 和 `accel/tcg/` 使用通用翻译块、代码缓存与 vCPU 执行循环。
   AArch64 保留 16 个 MMU 模式和 victim TLB，跳过 x86 PCID、HAMT、
   LATX 信号处理及专用链接脚本。
