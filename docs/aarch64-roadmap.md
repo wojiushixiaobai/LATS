@@ -72,15 +72,16 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
 此原型仍由 TCG 分配寄存器并管理代码缓存，未链接用户态 IR2 汇编器，
 不依赖 LATA 的固定寄存器映射。两条路径可生成相同机器码。
 
-- **入口与回退**　只接受两条指令的 TB。首条为不改标志的 64 位
-  `ADD/SUB Xd, Xn, #imm`，排除 SP，带符号增量范围为 -2048 至 2047。
-  第二条必须是直接分支 `B`。单步或非零 BTYPE 走原路径。
-  [ARM 前端](../target/arm/tcg/translate-a64.c) 在解码首条时保留原始 IR，
-  仅在第二条确认为 `B` 时将算术操作改成 `lata_addi`。
-  中途截断、异常、访存或其他指令均保留整个 TB 的原始 IR。
+- **入口与回退**　只接受连续一条或多条不改标志的 64 位
+  `ADD/SUB Xd, Xn, #imm` 后接直接分支 `B` 的 TB。排除 SP，带符号增量
+  限于 -2048 至 2047。单步或非零 BTYPE 走原路径。
+  [ARM 前端](../target/arm/tcg/translate-a64.c) 在当前 TB 的 TCG 内存池
+  中记录连续符合条件的操作与立即数。仅当分支前每条指令都符合条件时，
+  才逐一原位改为 `lata_addi`，保持原执行顺序。中途截断、异常、访存
+  或其他指令均保留整个 TB 的原始 IR，后续算术指令也不会单独改写。
 - **状态与出口**　[LoongArch 后端](../tcg/loongarch64/tcg-target.c.inc)
   发出 `ADDI.D`，使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
-  不修改 NF、ZF、CF、VF。保留两条指令的 `insn_start`、TB 入口中断检查
+  不修改 NF、ZF、CF、VF。保留每条指令的 `insn_start`、TB 入口中断检查
   和 `gen_goto_tb`。PC 相对模式在链接前更新 PC，其他模式在未链接出口
   更新 PC。未进入 TB 时由 `arm_cpu_synchronize_from_tb` 同步。
 - **异常与返回**　同步异常沿用 [ARM 状态恢复](../target/arm/cpu.c)

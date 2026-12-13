@@ -29,11 +29,14 @@ def run_guest(kernel, enabled):
         sys.exit(f"enabled={enabled} exit={guest.returncode}: "
                  f"{guest.stdout!r}\n{trace[-2000:]}")
 
-    # Only the two arithmetic blocks and both versions of patch qualify.
+    # Check dependent writes and both versions of the patched block.
     ops = re.findall(r"^ lata_addi (\S+)", trace, re.MULTILINE)
     expected = ["x1,x0,$0x7ff", "x2,x1,$0xfffffffffffff800",
+                "x17,x2,$0x2", "x17,x17,$0xffffffffffffffff", "x18,x17,$0x8",
                 "x11,x5,$0x1", "x11,x5,$0x2"] if enabled else []
-    fallback = ("x15,x2,$0x800", "x16,x2,$0x1", "x3,x2,$0x3")
+    fallback = ("x21,x2,$0x7", "x22,x21,$0x8", "x24,x23,$0x9",
+                "x25,x2,$0xa", "x26,x25,$0xb",
+                "x15,x2,$0x800", "x16,x2,$0x1", "x3,x2,$0x3")
     if ops != expected or any(f" add_i64 {args} " not in trace
                               for args in fallback):
         sys.exit(f"enabled={enabled} unexpected lowering: {ops}\n{trace}")

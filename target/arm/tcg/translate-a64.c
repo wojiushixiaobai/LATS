@@ -30,6 +30,12 @@ static TCGv_i64 cpu_X[32];
 static TCGv_i64 cpu_pc;
 
 #ifdef TCG_TARGET_HAS_lata_addi
+typedef struct LataAddi {
+    struct LataAddi *prev;
+    TCGOp *op;
+    int imm;
+} LataAddi;
+
 static bool lata_enabled;
 #endif
 
@@ -1409,10 +1415,12 @@ static inline AArch64DecodeFn *lookup_disas_fn(const AArch64DecodeTable *table,
 static bool trans_B(DisasContext *s, arg_i *a)
 {
 #ifdef TCG_TARGET_HAS_lata_addi
-    /* ADD/SUB Xd, Xn, #imm; B target. Keep both insn_start markers. */
-    if (s->base.num_insns == 2 && s->lata_addi) {
-        s->lata_addi->opc = INDEX_op_lata_addi;
-        tcg_set_insn_param(s->lata_addi, 2, s->lata_imm);
+    /* Rewrite in place only if the entire prefix qualified. */
+    if (s->lata_count == s->base.num_insns - 1) {
+        for (LataAddi *i = s->lata_addi; i; i = i->prev) {
+            i->op->opc = INDEX_op_lata_addi;
+            tcg_set_insn_param(i->op, 2, i->imm);
+        }
     }
 #endif
     reset_btype(s);
@@ -3972,7 +3980,8 @@ static bool gen_rri(DisasContext *s, arg_rri_sf *a,
     fn(tcg_rd, tcg_rn, tcg_imm);
 #ifdef TCG_TARGET_HAS_lata_addi
     /* Keep the original IR until the terminating branch confirms the TB. */
-    if (lata_enabled && s->base.num_insns == 1 && rd_sp && a->sf &&
+    if (lata_enabled && s->lata_count == s->base.num_insns - 1 &&
+        rd_sp && a->sf &&
         a->rn != 31 && a->rd != 31 && !s->ss_active && !s->btype &&
         !s->base.singlestep_enabled) {
         TCGOp *op = tcg_last_op();
@@ -3980,8 +3989,14 @@ static bool gen_rri(DisasContext *s, arg_rri_sf *a,
 
         if ((op->opc == INDEX_op_add_i64 || op->opc == INDEX_op_sub_i64) &&
             imm >= -2048 && imm <= 2047) {
-            s->lata_addi = op;
-            s->lata_imm = imm;
+            /* Entries share the lifetime of the original TCG ops. */
+            LataAddi *entry = tcg_malloc(sizeof(*entry));
+
+            entry->prev = s->lata_addi;
+            entry->op = op;
+            entry->imm = imm;
+            s->lata_addi = entry;
+            s->lata_count++;
         }
     }
 #endif
@@ -13891,6 +13906,7 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
     dc->condjmp = 0;
 #ifdef TCG_TARGET_HAS_lata_addi
     dc->lata_addi = NULL;
+    dc->lata_count = 0;
 #endif
     dc->pc_save = dc->base.pc_first;
     dc->aarch64 = true;

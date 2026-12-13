@@ -13,7 +13,20 @@ add_block:
 	b	sub_block
 sub_block:
 	sub	x2, x1, #2048
-	b	wide
+	b	chain
+chain:
+	add	x17, x2, #2
+	sub	x17, x17, #1
+	add	x18, x17, #8
+	b	interrupted
+
+/* Reject the entire prefix and suffix around the unsupported operation. */
+interrupted:
+	add	x21, x2, #7
+	add	x22, x21, #8
+	eor	x23, x22, x17
+	add	x24, x23, #9
+	b	page_tail
 
 /* These two-instruction blocks must stay on the generic path. */
 wide:
@@ -36,6 +49,12 @@ resume:
 	b.ne	failed
 	lsr	x9, x9, #26
 	cmp	x9, #0x15
+	b.ne	failed
+	cmp	x18, #7
+	b.ne	failed
+	cmn	x24, #5
+	b.ne	failed
+	cmp	x26, #19
 	b.ne	failed
 	cmp	x5, #1
 	b.ne	failed
@@ -90,6 +109,13 @@ vectors:
 patch:
 	add	x11, x5, #1
 	b	after
+
+/* The branch on the next page cannot qualify the preceding TB. */
+.org 8192 - 8
+page_tail:
+	add	x25, x2, #10
+	add	x26, x25, #11
+	b	wide
 
 .data
 data:	.quad 0
