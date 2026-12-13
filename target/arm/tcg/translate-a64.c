@@ -29,12 +29,13 @@
 static TCGv_i64 cpu_X[32];
 static TCGv_i64 cpu_pc;
 
-#ifdef TCG_TARGET_HAS_lata_addi
-typedef struct LataAddi {
-    struct LataAddi *prev;
+#ifdef TCG_TARGET_HAS_lata_ir2
+typedef struct LataOp {
+    struct LataOp *prev;
     TCGOp *op;
+    TCGOpcode opcode;
     int imm;
-} LataAddi;
+} LataOp;
 
 static bool lata_enabled;
 #endif
@@ -101,7 +102,7 @@ void a64_translate_init(void)
 {
     int i;
 
-#ifdef TCG_TARGET_HAS_lata_addi
+#ifdef TCG_TARGET_HAS_lata_ir2
     lata_enabled = g_strcmp0(g_getenv("LATS_AARCH64_LATA"), "1") == 0;
 #endif
     cpu_pc = tcg_global_mem_new_i64(cpu_env,
@@ -1414,12 +1415,14 @@ static inline AArch64DecodeFn *lookup_disas_fn(const AArch64DecodeTable *table,
 
 static bool trans_B(DisasContext *s, arg_i *a)
 {
-#ifdef TCG_TARGET_HAS_lata_addi
+#ifdef TCG_TARGET_HAS_lata_ir2
     /* Rewrite in place only if the entire prefix qualified. */
     if (s->lata_count == s->base.num_insns - 1) {
-        for (LataAddi *i = s->lata_addi; i; i = i->prev) {
-            i->op->opc = INDEX_op_lata_addi;
-            tcg_set_insn_param(i->op, 2, i->imm);
+        for (LataOp *i = s->lata_ops; i; i = i->prev) {
+            i->op->opc = i->opcode;
+            if (i->opcode == INDEX_op_lata_addi) {
+                tcg_set_insn_param(i->op, 2, i->imm);
+            }
         }
     }
 #endif
@@ -3970,6 +3973,27 @@ TRANS_FEAT(STZ2G, aa64_mte_insn_reg, do_STG, a, true, true)
 
 typedef void ArithTwoOp(TCGv_i64, TCGv_i64, TCGv_i64);
 
+#ifdef TCG_TARGET_HAS_lata_ir2
+static bool lata_candidate(DisasContext *s)
+{
+    return lata_enabled && s->lata_count == s->base.num_insns - 1 &&
+           !s->ss_active && !s->btype && !s->base.singlestep_enabled;
+}
+
+/* Entries share the lifetime of the original TCG ops. */
+static void lata_record(DisasContext *s, TCGOpcode opcode, int imm)
+{
+    LataOp *entry = tcg_malloc(sizeof(*entry));
+
+    entry->prev = s->lata_ops;
+    entry->op = tcg_last_op();
+    entry->opcode = opcode;
+    entry->imm = imm;
+    s->lata_ops = entry;
+    s->lata_count++;
+}
+#endif
+
 static bool gen_rri(DisasContext *s, arg_rri_sf *a,
                     bool rd_sp, bool rn_sp, ArithTwoOp *fn)
 {
@@ -3978,25 +4002,15 @@ static bool gen_rri(DisasContext *s, arg_rri_sf *a,
     TCGv_i64 tcg_imm = tcg_constant_i64(a->imm);
 
     fn(tcg_rd, tcg_rn, tcg_imm);
-#ifdef TCG_TARGET_HAS_lata_addi
+#ifdef TCG_TARGET_HAS_lata_ir2
     /* Keep the original IR until the terminating branch confirms the TB. */
-    if (lata_enabled && s->lata_count == s->base.num_insns - 1 &&
-        rd_sp && a->sf &&
-        a->rn != 31 && a->rd != 31 && !s->ss_active && !s->btype &&
-        !s->base.singlestep_enabled) {
+    if (lata_candidate(s) && rd_sp && a->rn != 31 && a->rd != 31) {
         TCGOp *op = tcg_last_op();
         int imm = op->opc == INDEX_op_sub_i64 ? -a->imm : a->imm;
 
         if ((op->opc == INDEX_op_add_i64 || op->opc == INDEX_op_sub_i64) &&
             imm >= -2048 && imm <= 2047) {
-            /* Entries share the lifetime of the original TCG ops. */
-            LataAddi *entry = tcg_malloc(sizeof(*entry));
-
-            entry->prev = s->lata_addi;
-            entry->op = op;
-            entry->imm = imm;
-            s->lata_addi = entry;
-            s->lata_count++;
+            lata_record(s, INDEX_op_lata_addi, imm);
         }
     }
 #endif
@@ -4631,6 +4645,11 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
         } else {
             tcg_gen_add_i64(tcg_result, tcg_rn, tcg_rm);
         }
+#ifdef TCG_TARGET_HAS_lata_ir2
+        if (lata_candidate(s) && !imm6 && rd != 31 && rn != 31 && rm != 31) {
+            lata_record(s, sub_op ? INDEX_op_lata_sub : INDEX_op_lata_add, 0);
+        }
+#endif
     } else {
         if (sub_op) {
             gen_sub_CC(sf, tcg_result, tcg_rn, tcg_rm);
@@ -13904,8 +13923,8 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
 
     dc->isar = &arm_cpu->isar;
     dc->condjmp = 0;
-#ifdef TCG_TARGET_HAS_lata_addi
-    dc->lata_addi = NULL;
+#ifdef TCG_TARGET_HAS_lata_ir2
+    dc->lata_ops = NULL;
     dc->lata_count = 0;
 #endif
     dc->pc_save = dc->base.pc_first;

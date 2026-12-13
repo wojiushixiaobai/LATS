@@ -28,12 +28,18 @@ interrupted:
 	add	x24, x23, #9
 	b	page_tail
 
-/* These two-instruction blocks must stay on the generic path. */
+/* The immediate exceeds the signed ADDI.D range. */
 wide:
 	add	x15, x2, #2048
 	b	narrow
 narrow:
-	add	w16, w2, #1
+	/* Wrap twice at 32 bits, then consume the zero-extended result. */
+	add	w16, w2, #2
+	sub	w19, w16, #1
+	add	x27, x19, #1
+	add	x28, x27, x18
+	sub	w29, w28, w18
+	add	x30, x29, #4
 	b	mixed
 mixed:
 	add	x3, x2, #3
@@ -49,6 +55,16 @@ resume:
 	b.ne	failed
 	lsr	x9, x9, #26
 	cmp	x9, #0x15
+	b.ne	failed
+	cbnz	x16, failed
+	cbnz	x29, failed
+	cmp	x30, #4
+	b.ne	failed
+	mov	x14, #0x100000000
+	add	x12, x14, #7
+	cmp	x28, x12
+	b.ne	failed
+	cmp	x27, x14
 	b.ne	failed
 	cmp	x18, #7
 	b.ne	failed

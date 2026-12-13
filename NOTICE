@@ -28,3 +28,12 @@ Comment:
  The bundled Capstone sources and LLVM-derived files include their license text
  in target/i386/latx/capStone/LICENSE.TXT and
  target/i386/latx/capStone/LICENSE_LLVM.TXT.
+
+Files: tcg/loongarch64/lata-ir2.h tcg/loongarch64/lata-*.inc
+Source: https://github.com/lat-opensource/lata/tree/a916b7af70240589ae8ab68f1f68d51f3a34ebc2/target/arm/lata
+Copyright:
+ LATA contributors
+License: GPL-2.0-or-later
+Comment:
+ Adapted from ir2/ir2-assemble.c, include/ir2-la-assemble.h and the generated
+ include/format-table.h. See the upstream LICENSE for unmarked source files.

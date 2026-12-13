@@ -235,6 +235,9 @@ static bool patch_reloc(tcg_insn_unit *code_ptr, int type,
 }
 
 #include "tcg-insn-defs.c.inc"
+#ifdef TCG_TARGET_HAS_lata_ir2
+#include "lata-ir2.h"
+#endif
 
 /*
  * TCG intrinsics
@@ -1325,9 +1328,18 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
             tcg_out_opc_add_w(s, a0, a1, a2);
         }
         break;
-#ifdef TCG_TARGET_HAS_lata_addi
+#ifdef TCG_TARGET_HAS_lata_ir2
+    case INDEX_op_lata_add:
+    case INDEX_op_lata_sub:
+        tcg_out32(s, lata_assemble(&(LataInsn){
+            .opcode = opc == INDEX_op_lata_add ? LISA_ADD_D : LISA_SUB_D,
+            .operands = { a0, a1, a2 },
+        }));
+        break;
     case INDEX_op_lata_addi:
-        tcg_out_opc_addi_d(s, a0, a1, (int32_t)a2);
+        tcg_out32(s, lata_assemble(&(LataInsn){
+            .opcode = LISA_ADDI_D, .operands = { a0, a1, a2 },
+        }));
         break;
 #endif
     case INDEX_op_add_i64:
@@ -1584,7 +1596,10 @@ static TCGConstraintSetIndex tcg_target_op_def(TCGOpcode op)
 
     case INDEX_op_add_i32:
         return C_O1_I2(r, r, ri);
-#ifdef TCG_TARGET_HAS_lata_addi
+#ifdef TCG_TARGET_HAS_lata_ir2
+    case INDEX_op_lata_add:
+    case INDEX_op_lata_sub:
+        return C_O1_I2(r, rZ, rZ);
     case INDEX_op_lata_addi:
         return C_O1_I1(r, r);
 #endif

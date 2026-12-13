@@ -157,8 +157,8 @@ typedef struct DisasContext {
     int c15_cpar;
     /* TCG op of the current insn_start.  */
     TCGOp *insn_start;
-#ifdef TCG_TARGET_HAS_lata_addi
-    struct LataAddi *lata_addi;
+#ifdef TCG_TARGET_HAS_lata_ir2
+    struct LataOp *lata_ops;
     int lata_count;
 #endif
 } DisasContext;

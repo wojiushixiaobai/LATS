@@ -9,7 +9,7 @@ TCG 执行基线，再逐步验证 LATA 翻译结果。构建方法见
 `aarch64` 分支从 LATS `d92d6e67` 开始，通用执行路径参考
 [QEMU 8.1.5](https://github.com/qemu/qemu/tree/v8.1.5)。
 使用 ARM 前端、LoongArch TCG 后端和 SoftMMU。已验证 Debian arm64
-安装镜像的 initramfs 用户态启动。已试验整数块指令选择，尚未接入完整 LATA 引擎或验证 Android。
+安装镜像的 initramfs 用户态启动。整数块可选用 LATA IR2 汇编器，尚未验证 Android。
 
 - `configure` 按明确的单目标选择生成配置宏：单独配置
   `aarch64-softmmu` 时启用 `CONFIG_LATS_AARCH64`，单独配置
@@ -73,20 +73,24 @@ uptime 增长，每个 CPU 都收到 `arch_timer` 中断。复制并逐字节比
 ## LATA 接入边界
 
 LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
-`LATS_AARCH64_LATA=1` 可试验 LATA 风格的立即数选择。参考
+`LATS_AARCH64_LATA=1` 启用整数块 IR2 发码。参考
 [LATA 的 trans_ADD_i](https://github.com/lat-opensource/lata/blob/a916b7af70240589ae8ab68f1f68d51f3a34ebc2/target/arm/lata/translator/translate-a64.c#L5129)。
-此原型仍由 TCG 分配寄存器并管理代码缓存，未链接用户态 IR2 汇编器，
+[系统模式 IR2 汇编器](../tcg/loongarch64/lata-ir2.h) 使用 LATA 的指令格式和
+操作数字段表。TCG 分配寄存器并管理代码缓存，
 不依赖 LATA 的固定寄存器映射。两条路径可生成相同机器码。
 
-- **入口与回退**　只接受连续一条或多条不改标志的 64 位
-  `ADD/SUB Xd, Xn, #imm` 后接直接分支 `B` 的 TB。排除 SP，带符号增量
-  限于 -2048 至 2047。单步或非零 BTYPE 走原路径。
+- **入口与回退**　只接受连续一条或多条不改标志的 32 位或 64 位
+  `ADD/SUB` 后接直接分支 `B` 的 TB。立即数的带符号增量限于 -2048 至
+  2047。寄存器形式要求移位量为零且不扩展。排除寄存器编号 31（SP 或
+  ZR）。单步或非零 BTYPE 走原路径。
   [ARM 前端](../target/arm/tcg/translate-a64.c) 在当前 TB 的 TCG 内存池
   中记录连续符合条件的操作与立即数。仅当分支前每条指令都符合条件时，
-  才逐一原位改为 `lata_addi`，保持原执行顺序。中途截断、异常、访存
-  或其他指令均保留整个 TB 的原始 IR，后续算术指令也不会单独改写。
+  才原位改为 `lata_addi`、`lata_add` 或 `lata_sub`，保持执行顺序。
+  中途截断、异常、访存或其他指令均保留整个 TB 的原始 IR，
+  后续算术指令也不会单独改写。
 - **状态与出口**　[LoongArch 后端](../tcg/loongarch64/tcg-target.c.inc)
-  发出 `ADDI.D`，使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
+  发出 `ADDI.D`、`ADD.D` 或 `SUB.D`，使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
+  每次写 W 寄存器后保留原有的 32 位零扩展，后续指令可直接读取 X 寄存器。
   不修改 NF、ZF、CF、VF。保留每条指令的 `insn_start`、TB 入口中断检查
   和 `gen_goto_tb`。PC 相对模式在链接前更新 PC，其他模式在未链接出口
   更新 PC。未进入 TB 时由 `arm_cpu_synchronize_from_tb` 同步。
@@ -109,7 +113,11 @@ LATS_AARCH64_LATA=1 tests/latx/test-aarch64-linux.sh build-aarch64/lats-aarch64 
 [裸机程序](../tests/latx/lata-a64.S) 分别关闭和开启候选路径。
 用 `-d op_opt,cpu,nochain` 检查优化后的操作和每个 TB 入口的 PC、X0–X30、
 SP、PSTATE。客户机检查内存回读、NZCV、SVC 的 ELR 和异常类别、ERET 返回，
-并在同址改写指令后再次执行。单核自修改用例未覆盖跨核并发改码。
+并在同址改写指令后再次执行。
+[双核程序](../tests/latx/lata-smp-a64.S) 经 PSCI 启动 CPU 1。CPU 0 在同一地址
+逐轮更新指令，完成缓存维护后用释放存储发布。CPU 1 获取更新后执行
+`ISB`，运行该块并回报结果。两种线程模式各对照默认与 IR2 路径，逐轮检查
+64 个结果及候选指令序列。该协议验证跨核失效，不覆盖无同步的并发写入。
 
 ## 提交与回归
 

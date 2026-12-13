@@ -33,7 +33,7 @@
 #define TCG_TARGET_NB_REGS 32
 
 #ifdef CONFIG_LATS_AARCH64
-#define TCG_TARGET_HAS_lata_addi 1
+#define TCG_TARGET_HAS_lata_ir2 1
 #endif
 
 #define MAX_CODE_GEN_BUFFER_SIZE  ((size_t)-1)

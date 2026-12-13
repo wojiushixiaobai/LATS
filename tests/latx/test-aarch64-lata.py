@@ -11,32 +11,48 @@ from itertools import zip_longest
 from pathlib import Path
 
 
-def run_guest(kernel, enabled):
+def run_guest(kernel, enabled, thread=None):
     log = kernel.with_suffix(".log")
     env = os.environ.copy()
     env.pop("LATS_AARCH64_LATA", None)
     if enabled:
         env["LATS_AARCH64_LATA"] = "1"
+    options = ["-accel", "tcg", "-d", "op_opt,cpu,nochain"]
+    marker = b"State OK"
+    if thread:
+        options = ["-accel", f"tcg,thread={thread}", "-smp", "2",
+                   "-d", "op_opt"]
+        marker = b"SMP OK"
     guest = subprocess.run(
         [sys.argv[1], "-machine", "virt", "-cpu", "cortex-a57",
-         "-accel", "tcg", "-nodefaults", "-display", "none",
+         *options, "-nodefaults", "-display", "none",
          "-semihosting", "-kernel", str(kernel),
-         "-d", "op_opt,cpu,nochain", "-D", str(log)],
+         "-D", str(log)],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10,
     )
     trace = log.read_text()
-    if guest.returncode or b"State OK" not in guest.stdout.splitlines():
+    if guest.returncode or marker not in guest.stdout.splitlines():
         sys.exit(f"enabled={enabled} exit={guest.returncode}: "
                  f"{guest.stdout!r}\n{trace[-2000:]}")
 
     # Check dependent writes and both versions of the patched block.
     ops = re.findall(r"^ lata_addi (\S+)", trace, re.MULTILINE)
+    reg_ops = re.findall(r"^ lata_(add|sub) ", trace, re.MULTILINE)
+    if reg_ops != (["add", "sub"] if enabled and not thread else []):
+        sys.exit(f"enabled={enabled} unexpected register ops: {reg_ops}")
+    if thread:
+        expected = [f"x11,x10,${i:#x}" for i in range(1, 65)] if enabled else []
+        if ops != expected:
+            sys.exit(f"{thread=} {enabled=} unexpected patch sequence: {ops}")
+        return
+
     expected = ["x1,x0,$0x7ff", "x2,x1,$0xfffffffffffff800",
                 "x17,x2,$0x2", "x17,x17,$0xffffffffffffffff", "x18,x17,$0x8",
-                "x11,x5,$0x1", "x11,x5,$0x2"] if enabled else []
+                "x16,x2,$0x2", "x19,x16,$0xffffffffffffffff", "x27,x19,$0x1",
+                "lr,x29,$0x4", "x11,x5,$0x1", "x11,x5,$0x2"] if enabled else []
     fallback = ("x21,x2,$0x7", "x22,x21,$0x8", "x24,x23,$0x9",
                 "x25,x2,$0xa", "x26,x25,$0xb",
-                "x15,x2,$0x800", "x16,x2,$0x1", "x3,x2,$0x3")
+                "x15,x2,$0x800", "x3,x2,$0x3")
     if ops != expected or any(f" add_i64 {args} " not in trace
                               for args in fallback):
         sys.exit(f"enabled={enabled} unexpected lowering: {ops}\n{trace}")
@@ -52,17 +68,27 @@ if not shutil.which("clang") or not shutil.which("ld.lld"):
     print("AArch64 differential test requires clang and ld.lld")
     sys.exit(77)
 
-with tempfile.TemporaryDirectory() as directory:
-    kernel = Path(directory) / "guest.elf"
-    source = Path(__file__).with_name("lata-a64.S")
+
+def build_guest(kernel, name):
+    source = Path(__file__).with_name(name)
     subprocess.run(
         ["clang", "--target=aarch64-none-elf", "-nostdlib", "-fuse-ld=lld",
          "-Wl,-Ttext=0x40080000", str(source), "-o", str(kernel)],
         check=True, timeout=10,
     )
+
+
+with tempfile.TemporaryDirectory() as directory:
+    kernel = Path(directory) / "guest.elf"
+    build_guest(kernel, "lata-a64.S")
     baseline = run_guest(kernel, False)
     candidate = run_guest(kernel, True)
     for index, (ref, got) in enumerate(zip_longest(baseline, candidate)):
         if ref != got:
             sys.exit(f"TB {index} differs:\nTCG:\n{ref}\nCandidate:\n{got}")
     print(f"{len(baseline)} matching TB entries")
+    build_guest(kernel, "lata-smp-a64.S")
+    for thread in ("single", "multi"):
+        for enabled in (False, True):
+            run_guest(kernel, enabled, thread)
+            print(f"{thread=} {enabled=} 64 cross-CPU patches verified")

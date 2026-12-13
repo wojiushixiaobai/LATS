@@ -303,8 +303,10 @@ DEF(last_generic, 0, 0, 0, TCG_OPF_NOT_PRESENT)
 #include "tcg-target.opc.h"
 #endif
 
-#ifdef TCG_TARGET_HAS_lata_addi
+#ifdef TCG_TARGET_HAS_lata_ir2
 DEF(lata_addi, 1, 1, 1, IMPL64)
+DEF(lata_add, 1, 2, 0, IMPL64)
+DEF(lata_sub, 1, 2, 0, IMPL64)
 #endif
 
 #ifdef TCG_TARGET_INTERPRETER
