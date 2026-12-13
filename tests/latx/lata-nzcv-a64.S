@@ -9,7 +9,11 @@ next:
 	.macro	check op, dst, lhs, rhs, offset
 	\op	\dst, \lhs, \rhs
 	mrs	x3, nzcv
+	adc	x7, xzr, xzr
 	ldp	x4, x5, [x10, #\offset]
+	ubfx	x8, x5, #29, #1
+	eor	x7, x7, x8
+	cbnz	x7, failed
 	eor	x4, x4, x2
 	eor	x5, x5, x3
 	orr	x4, x4, x5

@@ -140,16 +140,18 @@ LBT_ARM，X 还需要 LBT_X86。能力不足时对应宽度继续使用原 TCG�
 发码参考 [Berberis 的算法](https://github.com/factfinding/platform_frameworks_libs_binary_translation/blob/7dda1ee54512b9937368210734464902f5942b4b/lite_translator/arm64_to_loongarch64/lite_translate_region.cc#L3622-L3650)
 和[编码测试](https://github.com/factfinding/platform_frameworks_libs_binary_translation/blob/7dda1ee54512b9937368210734464902f5942b4b/assembler/loongarch64_test.cc#L338-L365)。
 单个 TCG 操作连续发出 ARMADD.W/ARMSUB.W（AL）或 X86ADD.D/X86SUB.D
-以及 ARMMFFLAG（掩码 0x39）。减法翻转 bit 29，将借位转换为架构 C。
-前端立即用 `gen_set_nzcv` 更新软件状态，数值和 W 零扩展沿用 TCG。
+以及 ARMMFFLAG（掩码 0x39）。前端按 [CPUARMState](../target/arm/cpu.h)
+的字段约定立即更新软件状态。NF 和 VF 只使用符号位，分别取快照低
+32 位及其左移 3 位的结果。ZF 取 bit 30 的反值，CF 取 bit 29，
+减法将借位取反得到架构 C。数值和 W 零扩展沿用 TCG。
 不跨指令复用宿主标志。立即数、扩展寄存器和带进位运算保持原路径。
 
 运行 `meson test -C build-aarch64 test-aarch64-lata --print-errorlogs`
-可对照两个开关的组合、单指令 TB、同步异常返回和双核改码。性能需按
+可对照三个开关的组合、单指令 TB、同步异常返回和双核改码。性能需按
 负载单独测量。
 
 [算术检查程序](../tests/latx/lata-nzcv-a64.S) 逐项核对 Python 整数模型
-生成的 W/X ADDS、SUBS 结果与 NZCV。测试包含 12 个边界值的笛卡尔积
+生成的 W/X ADDS、SUBS 结果与 NZCV，并通过 ADC 检查进位输入。测试包含 12 个边界值的笛卡尔积
 和固定种子的 1024 对输入。每次运行核对 4672 项，W 写回检查整个 X
 寄存器。遇到首个差异时打印从 0 开始的输入编号和两个十六进制操作数。
 

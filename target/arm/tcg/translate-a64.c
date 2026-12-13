@@ -4756,11 +4756,17 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
 
         tcg_gen_op4i_i64(sub_op ? INDEX_op_lbt_sub : INDEX_op_lbt_add,
                          flags, tcg_rn, tcg_rm, sf);
+
+        /* Only bit 31 is significant in NF and VF. ZF is zero for Z. */
+        tcg_gen_extrl_i64_i32(cpu_NF, flags);
+        tcg_gen_shli_i32(cpu_VF, cpu_NF, 3);
+        tcg_gen_extract_i32(cpu_ZF, cpu_NF, 30, 1);
+        tcg_gen_xori_i32(cpu_ZF, cpu_ZF, 1);
+        tcg_gen_extract_i32(cpu_CF, cpu_NF, 29, 1);
         if (sub_op) {
             /* Direct SUB reports borrow. AArch64 C means no borrow. */
-            tcg_gen_xori_i64(flags, flags, 1u << 29);
+            tcg_gen_xori_i32(cpu_CF, cpu_CF, 1);
         }
-        gen_set_nzcv(flags);
     }
 #endif
     if (!setflags || use_lbt) {
