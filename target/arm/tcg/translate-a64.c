@@ -38,6 +38,7 @@ typedef struct LataOp {
 } LataOp;
 
 static bool lata_enabled;
+static bool cmp_branch_enabled;
 #endif
 
 /* Load/store exclusive handling */
@@ -103,6 +104,7 @@ void a64_translate_init(void)
     int i;
 
 #ifdef TCG_TARGET_HAS_lata_ir2
+    cmp_branch_enabled = g_strcmp0(g_getenv("LATS_AARCH64_CMPBR"), "1") == 0;
     lata_enabled = g_strcmp0(g_getenv("LATS_AARCH64_LATA"), "1") == 0;
 #endif
     cpu_pc = tcg_global_mem_new_i64(cpu_env,
@@ -1476,13 +1478,41 @@ static bool trans_TBZ(DisasContext *s, arg_tbz *a)
     return true;
 }
 
+static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
+{
+#ifdef TCG_TARGET_HAS_lata_ir2
+    static const TCGCond cmp_cond[] = {
+        TCG_COND_EQ, TCG_COND_NE, TCG_COND_GEU, TCG_COND_LTU,
+        /* MI/PL and VS/VC still need the subtraction flags. */
+        TCG_COND_NEVER, TCG_COND_NEVER, TCG_COND_NEVER, TCG_COND_NEVER,
+        TCG_COND_GTU, TCG_COND_LEU, TCG_COND_GE, TCG_COND_LT,
+        TCG_COND_GT, TCG_COND_LE,
+    };
+
+    if (s->cmp_branch_insn == s->base.num_insns &&
+        cmp_cond[cond] != TCG_COND_NEVER) {
+        TCGv_i64 lhs = s->cmp_lhs;
+        TCGv_i64 rhs = s->cmp_rhs;
+
+        /* read_cpu_reg already zero-extends W operands. */
+        if (!s->cmp_sf && cond >= 10) {
+            tcg_gen_ext32s_i64(lhs, lhs);
+            tcg_gen_ext32s_i64(rhs, rhs);
+        }
+        tcg_gen_brcond_i64(cmp_cond[cond], lhs, rhs, label);
+        return;
+    }
+#endif
+    arm_gen_test_cc(cond, label);
+}
+
 static bool trans_B_cond(DisasContext *s, arg_B_cond *a)
 {
     reset_btype(s);
     if (a->cond < 0x0e) {
         /* genuinely conditional branches */
         DisasLabel match = gen_disas_label(s);
-        arm_gen_test_cc(a->cond, match.label);
+        gen_b_cond(s, a->cond, match.label);
         gen_goto_tb(s, 0, 4);
         set_disas_label(s, match);
         gen_goto_tb(s, 1, a->imm);
@@ -4660,6 +4690,14 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
     tcg_result = tcg_temp_new_i64();
 
 #ifdef TCG_TARGET_HAS_lata_ir2
+    /* CMP has no register writeback. Keep its normal NZCV on both exits. */
+    if (cmp_branch_enabled && setflags && sub_op && rd == 31 && !imm6 &&
+        !s->ss_active && !s->base.singlestep_enabled && !s->btype) {
+        s->cmp_branch_insn = s->base.num_insns + 1;
+        s->cmp_lhs = tcg_rn;
+        s->cmp_rhs = tcg_rm;
+        s->cmp_sf = sf;
+    }
     use_lbt = setflags && !imm6 && lbt_nzcv_bits >= (sf ? 64 : 32);
     if (use_lbt) {
         TCGv_i64 flags = tcg_temp_new_i64();
@@ -13961,6 +13999,7 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
 #ifdef TCG_TARGET_HAS_lata_ir2
     dc->lata_ops = NULL;
     dc->lata_count = 0;
+    dc->cmp_branch_insn = 0;
 #endif
     dc->pc_save = dc->base.pc_first;
     dc->aarch64 = true;

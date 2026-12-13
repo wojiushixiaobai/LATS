@@ -181,6 +181,46 @@ fault:
 	lsr	x9, x9, #26
 	cmp	x9, #0x25
 	b.ne	failed
+	/* Compare equal, then both orders across the W and X sign bits. */
+	mov	x0, #1
+	mov	x1, #1
+	mov	x2, #3
+	b	compare
+compare:
+	.irp	cc, eq, ne, hs, lo, hi, ls, ge, lt, gt, le, mi, pl, vs, vc
+	cmp	w0, w1
+	b.\cc	1f
+	mrs	x3, nzcv
+1:
+	mrs	x4, nzcv
+	cmp	x0, x1
+	b.\cc	2f
+	mrs	x5, nzcv
+2:
+	mrs	x6, nzcv
+	.endr
+
+	/* A non-adjacent branch must not reread the modified operand. */
+	cmp	x0, x1
+	mov	x7, x0
+	mov	x0, x1
+	b.eq	3f
+	mrs	x8, nzcv
+3:
+	mov	x0, x7
+	cmp	x0, x1, lsl #1
+	b.hi	4f
+	mrs	x9, nzcv
+4:
+	subs	x2, x2, #1
+	b.eq	compared
+	mov	x1, x0
+	mov	x0, #0x8000000080000000
+	cmp	x2, #2
+	b.eq	compare
+	mov	x0, #1
+	b	compare
+compared:
 	mov	x0, #4
 	adr	x1, message
 	hlt	#0xf000

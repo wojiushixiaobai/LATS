@@ -12,11 +12,13 @@ from itertools import zip_longest
 from pathlib import Path
 
 
-def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False):
+def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
+              cmpbr=False):
     log = kernel.with_suffix(".log")
     env = os.environ.copy()
     env.pop("LATS_AARCH64_LATA", None)
     env.pop("LATS_AARCH64_LBT", None)
+    env["LATS_AARCH64_CMPBR"] = "1" if cmpbr else "0"
     if lbt:
         env["LATS_AARCH64_LBT"] = "1"
     if enabled:
@@ -54,6 +56,14 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False):
                 for op in (["sub"] if thread else ["add", "sub"])}
     if ops != expected:
         sys.exit(f"{lbt=} {thread=} {ops=} {expected=}")
+
+    # Only adjacent register CMP can branch directly on its two inputs.
+    if not thread:
+        direct = set(re.findall(r"^ brcond_i64 x0,x1,(\w+),", trace, re.M))
+        expected = {"eq", "ne", "geu", "ltu", "gtu", "leu",
+                    "ge", "lt", "gt", "le"} if cmpbr and not step else set()
+        if direct != expected:
+            sys.exit(f"{cmpbr=} {step=} {direct=} {expected=}")
 
     # Check dependent writes and both versions of the patched block.
     ops = re.findall(r"^ lata_addi (\S+)", trace, re.MULTILINE)
@@ -105,18 +115,24 @@ with tempfile.TemporaryDirectory() as directory:
     build_guest(kernel, "lata-a64.S")
     for step in (False, True):
         baseline = run_guest(kernel, False, step=step)
-        for enabled, lbt in [(False, True)] if step else [
-                (True, False), (False, True), (True, True)]:
-            candidate = run_guest(kernel, enabled, lbt=lbt, step=step)
+        modes = [(False, True, False), (False, False, True)]
+        if not step:
+            modes += [(True, False, False), (True, True, False),
+                      (True, True, True)]
+        for enabled, lbt, cmpbr in modes:
+            candidate = run_guest(kernel, enabled, lbt=lbt, step=step,
+                                  cmpbr=cmpbr)
             pairs = zip_longest(baseline, candidate)
             for index, (ref, got) in enumerate(pairs):
                 if ref != got:
                     sys.exit(f"TB {index} differs:\nTCG:\n{ref}"
                              f"\nCandidate:\n{got}")
-            print(f"{step=} {enabled=} {lbt=} {len(baseline)} TBs matched")
+            print(f"{step=} {enabled=} {lbt=} {cmpbr=} "
+                  f"{len(baseline)} TBs matched")
     build_guest(kernel, "lata-smp-a64.S")
     for thread in ("single", "multi"):
         for enabled in (False, True):
-            for lbt in (False, True):
-                run_guest(kernel, enabled, thread, lbt=lbt)
-                print(f"{thread=} {enabled=} {lbt=} 64 patches verified")
+            for lbt, cmpbr in [(False, False), (True, False), (False, True)]:
+                run_guest(kernel, enabled, thread, lbt=lbt, cmpbr=cmpbr)
+                print(f"{thread=} {enabled=} {lbt=} {cmpbr=} "
+                      "64 patches verified")
