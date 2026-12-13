@@ -70,7 +70,9 @@ message: .asciz "SMP OK\n"
 .balign 4096
 patch:
 	add	x11, x10, #1
-	b	report
+	ands	x11, x11, x11
+	b.ne	report
+	b	failed
 
 .data
 result: .word 0

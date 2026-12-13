@@ -1415,7 +1415,7 @@ static inline AArch64DecodeFn *lookup_disas_fn(const AArch64DecodeTable *table,
  * match up with those in the manual.
  */
 
-static bool trans_B(DisasContext *s, arg_i *a)
+static void lata_commit_block(DisasContext *s)
 {
 #ifdef TCG_TARGET_HAS_lata_ir2
     /* Rewrite in place only if the entire prefix qualified. */
@@ -1428,6 +1428,11 @@ static bool trans_B(DisasContext *s, arg_i *a)
         }
     }
 #endif
+}
+
+static bool trans_B(DisasContext *s, arg_i *a)
+{
+    lata_commit_block(s);
     reset_btype(s);
     gen_goto_tb(s, 0, a->imm);
     return true;
@@ -1508,6 +1513,7 @@ static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
 
 static bool trans_B_cond(DisasContext *s, arg_B_cond *a)
 {
+    lata_commit_block(s);
     reset_btype(s);
     if (a->cond < 0x0e) {
         /* genuinely conditional branches */
@@ -4548,19 +4554,21 @@ static void disas_logic_reg(DisasContext *s, uint32_t insn)
     }
 
 #ifdef TCG_TARGET_HAS_lata_ir2
-    if (lata_candidate(s) && !shift_amount && opc != 3 &&
+    if (lata_candidate(s) && !shift_amount &&
         rd != 31 && rn != 31 && rm != 31) {
         static const TCGOpcode logic[] = {
             [0] = INDEX_op_lata_and,
             [1] = INDEX_op_lata_or,
             [2] = INDEX_op_lata_xor,
+            [3] = INDEX_op_lata_and,
             [4] = INDEX_op_lata_andc,
             [5] = INDEX_op_lata_orc,
+            [7] = INDEX_op_lata_andc,
         };
         unsigned op = opc | (invert << 2);
 
         /* EON needs more than one LoongArch instruction. */
-        if (op < ARRAY_SIZE(logic)) {
+        if (op != 6) {
             lata_record(s, logic[op], 0);
         }
     }

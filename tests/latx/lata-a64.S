@@ -221,6 +221,35 @@ compare:
 	mov	x0, #1
 	b	compare
 compared:
+	mov	x12, #-1
+	mov	x13, #0x80000000
+	mov	x14, #0x8000000000000000
+	b	w_and
+w_and:
+	ands	w12, w12, w13
+	b.mi	w_bic
+	b	failed
+w_bic:
+	bics	w13, w12, w13
+	b.ne	failed
+	/* W writes must clear the high half. */
+	lsr	x15, x12, #32
+	cbnz	x15, failed
+	cbnz	x13, failed
+	b	x_and
+x_and:
+	ands	x14, x14, x14
+	b.pl	failed
+x_bic:
+	bics	x14, x14, x12
+	b.mi	shifted
+	b	failed
+shifted:
+	/* Neither end of the block can be rewritten around shifted BICS. */
+	add	x16, x12, #17
+	bics	x17, x16, x14, lsr #63
+	add	x18, x17, #18
+	b.eq	failed
 	mov	x0, #4
 	adr	x1, message
 	hlt	#0xf000

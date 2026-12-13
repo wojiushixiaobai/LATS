@@ -70,7 +70,10 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     reg_ops = re.findall(r"^ lata_(?!addi )([a-z]+) ", trace, re.MULTILINE)
     logic = ["and", "or", "xor", "andc", "orc"]
     expected_regs = logic + ["add"] + logic + ["add", "sub"]
-    if reg_ops != (expected_regs if enabled and not thread else []):
+    expected_regs += ["or", "andc", "xor", "and", "andc", "and", "andc"]
+    if thread:
+        expected_regs = ["and"] * 64
+    if reg_ops != (expected_regs if enabled else []):
         sys.exit(f"enabled={enabled} unexpected register ops: {reg_ops}")
     if thread:
         expected = [f"x11,x10,${i:#x}" for i in range(1, 65)] if enabled else []
@@ -84,7 +87,8 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                 "lr,x29,$0x4", "x11,x5,$0x1", "x11,x5,$0x2"] if enabled else []
     fallback = ("x21,x2,$0x7", "x22,x21,$0x8", "x24,x23,$0x9",
                 "x25,x2,$0xa", "x26,x25,$0xb",
-                "x15,x2,$0x800", "x3,x2,$0x3")
+                "x15,x2,$0x800", "x3,x2,$0x3",
+                "x16,x12,$0x11", "x18,x17,$0x12")
     if not step and (ops != expected or any(
             f" add_i64 {args} " not in trace for args in fallback)):
         sys.exit(f"enabled={enabled} unexpected lowering: {ops}\n{trace}")

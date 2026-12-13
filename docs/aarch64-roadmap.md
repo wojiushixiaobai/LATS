@@ -35,6 +35,9 @@ TCG 执行基线，再逐步验证 LATA 翻译结果。构建方法见
 | 2. 启动 Linux | 固定内核、initramfs、校验值与命令行。串口到达用户态后核对在线 CPU 数、时钟与内存，完成关机。保留单核和双核日志。 | [Issue #7](https://github.com/wojiushixiaobai/LATS/issues/7) |
 | 3. 试接 LATA | 增加可选整数基本块翻译，验证状态同步和整块回退。同一输入分别运行纯 TCG 和候选后端，比较可见状态。 | [Issue #8](https://github.com/wojiushixiaobai/LATS/issues/8) |
 | 4. 扩展整数块 | 混合逻辑和算术指令，核对 W/X 数据依赖、标志和整块回退，复测双核改码及 Linux 启动。 | [Issue #11](https://github.com/wojiushixiaobai/LATS/issues/11) |
+| 5. 算术标志 | 按宿主能力启用 W/X 硬件标志计算，立即同步软件状态。 | [Issue #12](https://github.com/wojiushixiaobai/LATS/issues/12) |
+| 6. 条件分支 | 比较相邻 CMP 操作数，保留两个出口的 NZCV。 | [Issue #13](https://github.com/wojiushixiaobai/LATS/issues/13) |
+| 7. 逻辑标志 | 扩展整数块到 ANDS、BICS 和 B.cond。 | [Issue #14](https://github.com/wojiushixiaobai/LATS/issues/14) |
 
 阶段 1 和 2 可独立推进。阶段 3 先以裸机用例验证翻译边界，再复用
 阶段 2 的 Linux 镜像排查系统行为差异。Android 启动与应用兼容性另行评估。
@@ -80,8 +83,8 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
 操作数字段表。TCG 分配寄存器并管理代码缓存，
 不依赖 LATA 的固定寄存器映射。两条路径可生成相同机器码。
 
-- **入口与回退**　只接受连续一条或多条不改标志的 32 位或 64 位
-  `ADD/SUB`、`AND/ORR/EOR/BIC/ORN` 后接直接分支 `B` 的 TB。
+- **入口与回退**　只接受连续一条或多条 32 位或 64 位
+  `ADD/SUB`、`AND/ORR/EOR/BIC/ORN/ANDS/BICS` 后接 `B` 或 `B.cond` 的 TB。
   仅加减支持立即数，带符号增量限于 -2048 至 2047。寄存器形式要求
   移位量为零且不扩展。排除寄存器编号 31（SP 或 ZR）。单步或非零 BTYPE 走原路径。
   [ARM 前端](../target/arm/tcg/translate-a64.c) 在当前 TB 的 TCG 内存池
@@ -93,7 +96,8 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
   发出 `ADDI.D`、`ADD.D`、`SUB.D`、`AND`、`OR`、`XOR`、`ANDN` 或 `ORN`。
   使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
   每次写 W 寄存器后保留原有的 32 位零扩展，后续指令可直接读取 X 寄存器。
-  不修改 NF、ZF、CF、VF。保留每条指令的 `insn_start`、TB 入口中断检查
+  ANDS 和 BICS 沿用 `gen_logic_CC` 更新 N/Z 并清零 C/V，其他候选不改标志。
+  保留每条指令的 `insn_start`、TB 入口中断检查
   和 `gen_goto_tb`。PC 相对模式在链接前更新 PC，其他模式在未链接出口
   更新 PC。未进入 TB 时由 `arm_cpu_synchronize_from_tb` 同步。
 - **异常与返回**　同步异常沿用 [ARM 状态恢复](../target/arm/cpu.c)
@@ -118,7 +122,7 @@ SP、PSTATE。客户机检查内存回读、NZCV、SVC 的 ELR 和异常类别�
 并在同址改写指令后再次执行。
 [双核程序](../tests/latx/lata-smp-a64.S) 经 PSCI 启动 CPU 1。CPU 0 在同一地址
 逐轮更新指令，完成缓存维护后用释放存储发布。CPU 1 获取更新后执行
-`ISB`，运行该块并回报结果。两种线程模式各对照默认与 IR2 路径，逐轮检查
+`ISB`，运行 ADD、ANDS 和条件分支并回报结果。两种线程模式各对照默认与 IR2 路径，逐轮检查
 64 个结果及候选指令序列。该协议验证跨核失效，不覆盖无同步的并发写入。
 
 ## 可选 LBT 算术标志
