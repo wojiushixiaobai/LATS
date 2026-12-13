@@ -3,14 +3,17 @@
 _start:
 	adr	x10, vectors
 	adr	x11, vectors_end
+	b	next
 next:
 	ldp	x0, x1, [x10]
 	/* Compare the full X register even after a W write. */
-	.macro	check op, dst, lhs, rhs, offset
-	\op	\dst, \lhs, \rhs
+	.set	offset, 16
+	.macro	check op, dst, lhs, rhs, shift, amount
+	\op	\dst, \lhs, \rhs, \shift #\amount
 	mrs	x3, nzcv
 	adc	x7, xzr, xzr
-	ldp	x4, x5, [x10, #\offset]
+	ldp	x4, x5, [x10, #offset]
+	.set	offset, offset + 16
 	ubfx	x8, x5, #29, #1
 	eor	x7, x7, x8
 	cbnz	x7, failed
@@ -19,18 +22,24 @@ next:
 	orr	x4, x4, x5
 	cbnz	x4, failed
 	.endm
-	check	adds, w2, w0, w1, 16
-	check	subs, w2, w0, w1, 32
-	check	adds, x2, x0, x1, 48
-	check	subs, x2, x0, x1, 64
-	add	x10, x10, #128
+	.macro	width dst, lhs, rhs, last
+	.irp	op, adds, subs
+	check	\op, \dst, \lhs, \rhs, lsl, 0
+	check	\op, \dst, \lhs, \rhs, lsl, \last
+	check	\op, \dst, \lhs, \rhs, lsr, \last
+	check	\op, \dst, \lhs, \rhs, asr, \last
+	.endr
+	.endm
+	width	w2, w0, w1, 31
+	width	x2, x0, x1, 63
+	add	x10, x10, #(offset + 48)
 	eor	x4, x10, x11
 	cbnz	x4, next
 	adr	x1, message
 	adr	x6, success
 	b	report
 failed:
-	add	x1, x10, #80
+	add	x1, x10, #offset
 	adr	x6, failure
 report:
 	mov	x0, #4

@@ -4747,10 +4747,10 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
     tcg_result = tcg_temp_new_i64();
 
 #ifdef TCG_TARGET_HAS_lata_ir2
-    if (setflags && sub_op && rd == 31 && !imm6) {
+    if (setflags && sub_op && rd == 31) {
         record_cmp(s, sf, tcg_rn, tcg_rm);
     }
-    use_lbt = setflags && !imm6 && lbt_nzcv_bits >= (sf ? 64 : 32);
+    use_lbt = setflags && lbt_nzcv_bits >= (sf ? 64 : 32);
     if (use_lbt) {
         TCGv_i64 flags = tcg_temp_new_i64();
 

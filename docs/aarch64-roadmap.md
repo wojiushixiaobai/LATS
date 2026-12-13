@@ -132,8 +132,9 @@ SP、PSTATE。客户机检查内存回读、NZCV、SVC 的 ELR 和异常类别�
 
 ## 可选 LBT 算术标志
 
-在 LoongArch64 上单独设置 `LATS_AARCH64_LBT=1`，可对移位量为零的
-寄存器 ADDS/SUBS（含 CMN/CMP）启用硬件标志计算。默认关闭，与
+在 LoongArch64 上单独设置 `LATS_AARCH64_LBT=1`，可对寄存器
+ADDS/SUBS（含 CMN/CMP）启用硬件标志计算。操作数沿用原前端的
+LSL、LSR、ASR 和宽度处理。默认关闭，与
 `LATS_AARCH64_LATA` 的整块选择独立。启动时读取宿主 HWCAP，W 需要
 LBT_ARM，X 还需要 LBT_X86。能力不足时对应宽度继续使用原 TCG。
 
@@ -152,13 +153,13 @@ LBT_ARM，X 还需要 LBT_X86。能力不足时对应宽度继续使用原 TCG�
 
 [算术检查程序](../tests/latx/lata-nzcv-a64.S) 逐项核对 Python 整数模型
 生成的 W/X ADDS、SUBS 结果与 NZCV，并通过 ADC 检查进位输入。测试包含 12 个边界值的笛卡尔积
-和固定种子的 1024 对输入。每次运行核对 4672 项，W 写回检查整个 X
-寄存器。遇到首个差异时打印从 0 开始的输入编号和两个十六进制操作数。
+和固定种子的 1024 对输入。验证无移位和三种最大移位量，
+每次运行核对 18688 项，W 写回检查整个 X 寄存器。遇到首个差异时打印从 0 开始的输入编号和两个十六进制操作数。
 
 ## 相邻 CMP 和条件指令
 
-LoongArch64 宿主可独立设置 `LATS_AARCH64_CMPBR=1`。同一 TB 内零移位
-寄存器 CMP 或立即数 CMP 紧接 B.cond 时，EQ/NE、CS/CC、HI/LS、GE/LT、
+LoongArch64 宿主可独立设置 `LATS_AARCH64_CMPBR=1`。同一 TB 内移位
+寄存器 CMP（含零移位）或立即数 CMP 紧接 B.cond 时，EQ/NE、CS/CC、HI/LS、GE/LT、
 GT/LE 直接比较原操作数。立即数支持 12 位原值和左移 12 位，寄存器编号
 31 在立即数形式中表示 SP/WSP。W 使用 32 位比较，不修改原操作数。
 CMP 仍提交 NZCV，两个分支出口沿用原路径。

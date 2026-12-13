@@ -477,6 +477,21 @@ literals:
 	mov	x0, x1
 	ccmp	x0, x1, #9, eq
 	mrs	x9, nzcv
+	mov	x20, #1
+	mov	x21, #0x8000000080000000
+	b	shift_compare
+shift_compare:
+	cmp	w20, w21, asr #31
+	b.le	failed
+	cmp	x20, x21, lsr #63
+	b.ne	failed
+	cmp	x20, x21, asr #63
+	csel	x22, x20, x21, gt
+	cmp	x21, x20, lsl #63
+	b.ls	failed
+	adds	w21, w20, w21, lsr #31
+	subs	x20, x20, x21, lsl #1
+	mrs	x23, nzcv
 	b	checked
 .data
 data:	.quad 0
