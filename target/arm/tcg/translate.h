@@ -157,6 +157,10 @@ typedef struct DisasContext {
     int c15_cpar;
     /* TCG op of the current insn_start.  */
     TCGOp *insn_start;
+#ifdef TCG_TARGET_HAS_lata_addi
+    TCGOp *lata_addi;
+    int lata_imm;
+#endif
 } DisasContext;
 
 typedef struct DisasCompare {

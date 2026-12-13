@@ -1325,6 +1325,11 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
             tcg_out_opc_add_w(s, a0, a1, a2);
         }
         break;
+#ifdef TCG_TARGET_HAS_lata_addi
+    case INDEX_op_lata_addi:
+        tcg_out_opc_addi_d(s, a0, a1, (int32_t)a2);
+        break;
+#endif
     case INDEX_op_add_i64:
         if (c2) {
             tcg_out_addi(s, TCG_TYPE_I64, a0, a1, a2);
@@ -1579,6 +1584,10 @@ static TCGConstraintSetIndex tcg_target_op_def(TCGOpcode op)
 
     case INDEX_op_add_i32:
         return C_O1_I2(r, r, ri);
+#ifdef TCG_TARGET_HAS_lata_addi
+    case INDEX_op_lata_addi:
+        return C_O1_I1(r, r);
+#endif
     case INDEX_op_add_i64:
         return C_O1_I2(r, r, rJ);
 

@@ -29,6 +29,10 @@
 static TCGv_i64 cpu_X[32];
 static TCGv_i64 cpu_pc;
 
+#ifdef TCG_TARGET_HAS_lata_addi
+static bool lata_enabled;
+#endif
+
 /* Load/store exclusive handling */
 static TCGv_i64 cpu_exclusive_high;
 
@@ -91,6 +95,9 @@ void a64_translate_init(void)
 {
     int i;
 
+#ifdef TCG_TARGET_HAS_lata_addi
+    lata_enabled = g_strcmp0(g_getenv("LATS_AARCH64_LATA"), "1") == 0;
+#endif
     cpu_pc = tcg_global_mem_new_i64(cpu_env,
                                     offsetof(CPUARMState, pc),
                                     "pc");
@@ -1401,6 +1408,13 @@ static inline AArch64DecodeFn *lookup_disas_fn(const AArch64DecodeTable *table,
 
 static bool trans_B(DisasContext *s, arg_i *a)
 {
+#ifdef TCG_TARGET_HAS_lata_addi
+    /* ADD/SUB Xd, Xn, #imm; B target. Keep both insn_start markers. */
+    if (s->base.num_insns == 2 && s->lata_addi) {
+        s->lata_addi->opc = INDEX_op_lata_addi;
+        tcg_set_insn_param(s->lata_addi, 2, s->lata_imm);
+    }
+#endif
     reset_btype(s);
     gen_goto_tb(s, 0, a->imm);
     return true;
@@ -3956,6 +3970,21 @@ static bool gen_rri(DisasContext *s, arg_rri_sf *a,
     TCGv_i64 tcg_imm = tcg_constant_i64(a->imm);
 
     fn(tcg_rd, tcg_rn, tcg_imm);
+#ifdef TCG_TARGET_HAS_lata_addi
+    /* Keep the original IR until the terminating branch confirms the TB. */
+    if (lata_enabled && s->base.num_insns == 1 && rd_sp && a->sf &&
+        a->rn != 31 && a->rd != 31 && !s->ss_active && !s->btype &&
+        !s->base.singlestep_enabled) {
+        TCGOp *op = tcg_last_op();
+        int imm = op->opc == INDEX_op_sub_i64 ? -a->imm : a->imm;
+
+        if ((op->opc == INDEX_op_add_i64 || op->opc == INDEX_op_sub_i64) &&
+            imm >= -2048 && imm <= 2047) {
+            s->lata_addi = op;
+            s->lata_imm = imm;
+        }
+    }
+#endif
     if (!a->sf) {
         tcg_gen_ext32u_i64(tcg_rd, tcg_rd);
     }
@@ -13860,6 +13889,9 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
 
     dc->isar = &arm_cpu->isar;
     dc->condjmp = 0;
+#ifdef TCG_TARGET_HAS_lata_addi
+    dc->lata_addi = NULL;
+#endif
     dc->pc_save = dc->base.pc_first;
     dc->aarch64 = true;
     dc->thumb = false;

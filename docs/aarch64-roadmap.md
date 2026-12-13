@@ -9,7 +9,7 @@ TCG 执行基线，再逐步验证 LATA 翻译结果。构建方法见
 `aarch64` 分支从 LATS `d92d6e67` 开始，通用执行路径参考
 [QEMU 8.1.5](https://github.com/qemu/qemu/tree/v8.1.5)。
 使用 ARM 前端、LoongArch TCG 后端和 SoftMMU。已验证 Debian arm64
-安装镜像的 initramfs 用户态启动。LATA 原生翻译和 Android 兼容性尚未验证。
+安装镜像的 initramfs 用户态启动。已试验整数块指令选择，尚未接入完整 LATA 引擎或验证 Android。
 
 - `configure` 只在单独配置 `aarch64-softmmu` 时启用
   `CONFIG_LATS_AARCH64`。代码缓存和 TCG 上下文由整个构建目录共享，
@@ -66,12 +66,43 @@ uptime 增长，每个 CPU 都收到 `arch_timer` 中断。复制并逐字节比
 
 ## LATA 接入边界
 
-1. 首批仅接受无访存、无特权操作且可完整翻译的整数块。识别到未支持的
-   指令时，在执行任何客户机指令前把整块交回 TCG，避免重复产生副作用。
-2. 以 ARM CPU 状态为准，明确块入口、正常退出、中断和异常时的 PC、
-   通用寄存器及 NZCV。比较首个分歧点，记录起始状态和指令序列。
-3. 沿用现有 TB 生命周期和失效机制。扩展访存前验证页表权限、跨页异常、
-   MMIO、原子操作与自修改代码。保留纯 TCG 配置作为回归对照。
+LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
+`LATS_AARCH64_LATA=1` 可试验 LATA 风格的立即数选择。参考
+[LATA 的 trans_ADD_i](https://github.com/lat-opensource/lata/blob/a916b7af70240589ae8ab68f1f68d51f3a34ebc2/target/arm/lata/translator/translate-a64.c#L5129)。
+此原型仍由 TCG 分配寄存器并管理代码缓存，未链接用户态 IR2 汇编器，
+不依赖 LATA 的固定寄存器映射。两条路径可生成相同机器码。
+
+- **入口与回退**　只接受两条指令的 TB。首条为不改标志的 64 位
+  `ADD/SUB Xd, Xn, #imm`，排除 SP，带符号增量范围为 -2048 至 2047。
+  第二条必须是直接分支 `B`。单步或非零 BTYPE 走原路径。
+  [ARM 前端](../target/arm/tcg/translate-a64.c) 在解码首条时保留原始 IR，
+  仅在第二条确认为 `B` 时将算术操作改成 `lata_addi`。
+  中途截断、异常、访存或其他指令均保留整个 TB 的原始 IR。
+- **状态与出口**　[LoongArch 后端](../tcg/loongarch64/tcg-target.c.inc)
+  发出 `ADDI.D`，使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
+  不修改 NF、ZF、CF、VF。保留两条指令的 `insn_start`、TB 入口中断检查
+  和 `gen_goto_tb`。PC 相对模式在链接前更新 PC，其他模式在未链接出口
+  更新 PC。未进入 TB 时由 `arm_cpu_synchronize_from_tb` 同步。
+- **异常与返回**　同步异常沿用 [ARM 状态恢复](../target/arm/cpu.c)
+  的 `arm_restore_state_to_opc`，按指令元数据恢复 PC 和 syndrome。
+  异常入口与 `ERET` 由原 ARM 路径保存、恢复 ELR 和 PSTATE。
+- **失效**　候选操作仅在当前翻译上下文中保存。没有额外代码缓存或跳转边。
+  [do_tb_phys_invalidate](../accel/tcg/tb-maint.c) 沿用现有内存锁，在
+  `jmp_lock` 下标记 `CF_INVALID`，移除哈希项，失效各 vCPU 的跳转缓存
+  并解除链接。重新翻译时重新选择指令。
+
+安装支持 AArch64 的 Clang 与 LLD 后，从仓库根目录运行以下命令。
+
+```bash
+meson test -C build-aarch64 test-aarch64-lata --print-errorlogs
+LATS_AARCH64_LATA=1 tests/latx/test-aarch64-linux.sh build-aarch64/lats-aarch64 "$ISO"
+```
+
+[差分测试](../tests/latx/test-aarch64-lata.py) 对同一份
+[裸机程序](../tests/latx/lata-a64.S) 分别关闭和开启候选路径。
+用 `-d op_opt,cpu,nochain` 检查优化后的操作和每个 TB 入口的 PC、X0–X30、
+SP、PSTATE。客户机检查内存回读、NZCV、SVC 的 ELR 和异常类别、ERET 返回，
+并在同址改写指令后再次执行。单核自修改用例未覆盖跨核并发改码。
 
 ## 提交与回归
 
