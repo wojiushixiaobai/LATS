@@ -59,10 +59,10 @@ static bool tb_cmp(const void *ap, const void *bp)
     const TranslationBlock *a = ap;
     const TranslationBlock *b = bp;
 
-#ifdef CONFIG_LATS_X86_64
-    return ((tb_cflags(a) & CF_PCREL ||a->pc == b->pc) &&
-#else
+#ifdef CONFIG_LATS_AARCH64
     return (a->pc == b->pc &&
+#else
+    return ((tb_cflags(a) & CF_PCREL || a->pc == b->pc) &&
 #endif
             a->cs_base == b->cs_base &&
             a->flags == b->flags &&
@@ -1568,8 +1568,13 @@ static void do_tb_phys_invalidate(TranslationBlock *tb, bool rm_from_page_list)
 
     /* remove the TB from the hash list */
     phys_pc = tb_page_addr0(tb);
+#ifdef CONFIG_LATS_AARCH64
     h = tb_hash_func(phys_pc, tb->pc,
                      tb->flags, tb->cs_base, orig_cflags);
+#else
+    h = tb_hash_func(phys_pc, (orig_cflags & CF_PCREL ? 0 : tb->pc),
+                     tb->flags, tb->cs_base, orig_cflags);
+#endif
     if (!qht_remove(&tb_ctx.htable, tb, h)) {
         return;
 #endif
@@ -1719,8 +1724,14 @@ re_insert:
             tb_remove(tb);
         }
 #else
+#ifdef CONFIG_LATS_AARCH64
     h = tb_hash_func(tb_page_addr0(tb), tb->pc,
                      tb->flags, tb->cs_base, tb->cflags);
+#else
+    h = tb_hash_func(tb_page_addr0(tb),
+                     (tb->cflags & CF_PCREL ? 0 : tb->pc),
+                     tb->flags, tb->cs_base, tb->cflags);
+#endif
     qht_insert(&tb_ctx.htable, tb, h, &existing_tb);
 
     /* remove TB from the page(s) if we couldn't insert it */
