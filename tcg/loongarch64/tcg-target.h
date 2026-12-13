@@ -34,6 +34,7 @@
 
 #ifdef CONFIG_LATS_AARCH64
 #define TCG_TARGET_HAS_lata_ir2 1
+extern unsigned lbt_nzcv_bits;
 #endif
 
 #define MAX_CODE_GEN_BUFFER_SIZE  ((size_t)-1)

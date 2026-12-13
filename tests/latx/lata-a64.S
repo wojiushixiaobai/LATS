@@ -141,6 +141,46 @@ after:
 done:
 	cmp	x11, #3
 	b.ne	failed
+	/* Preserve each NZCV snapshot for the TB entry comparison. */
+	mov	x1, #-1
+	mov	x2, #1
+	adds	w1, w1, w2
+	mrs	x3, nzcv
+	cbnz	x1, failed
+	adc	x4, xzr, xzr
+	subs	w2, wzr, w2
+	b.cs	failed
+	mov	w5, #0x7fffffff
+	mov	w6, #1
+	adds	w5, w5, w6
+	b.vc	failed
+	subs	w5, w5, w6
+	mrs	x7, nzcv
+	cmn	wzr, wzr
+	b.ne	failed
+	cmp	w6, w6
+	svc	#42
+	b.ne	failed
+	mov	x10, #-1
+	adds	x10, x10, x6
+	mrs	x11, nzcv
+	subs	x6, xzr, x6
+	b.cs	failed
+	mov	x12, #0x8000000000000000
+	subs	x12, x12, x4
+	b.vc	failed
+	adds	x12, x12, x4
+	mrs	x13, nzcv
+	cmp	w6, w5
+fault:
+	ldr	x14, [x6]
+	b.cc	failed
+	adr	x15, fault
+	cmp	x8, x15
+	b.ne	failed
+	lsr	x9, x9, #26
+	cmp	x9, #0x25
+	b.ne	failed
 	mov	x0, #4
 	adr	x1, message
 	hlt	#0xf000
@@ -163,6 +203,10 @@ vectors:
 	.space	0x200
 	mrs	x8, elr_el1
 	mrs	x9, esr_el1
+	tbz	x9, #31, 1f
+	add	x14, x8, #4
+	msr	elr_el1, x14
+1:
 	eret
 
 .balign 4096

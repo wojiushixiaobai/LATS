@@ -237,6 +237,7 @@ static bool patch_reloc(tcg_insn_unit *code_ptr, int type,
 #include "tcg-insn-defs.c.inc"
 #ifdef TCG_TARGET_HAS_lata_ir2
 #include "lata-ir2.h"
+unsigned lbt_nzcv_bits;
 #endif
 
 /*
@@ -1329,6 +1330,24 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
         }
         break;
 #ifdef TCG_TARGET_HAS_lata_ir2
+    case INDEX_op_lbt_add:
+    case INDEX_op_lbt_sub: {
+        bool sub = opc == INDEX_op_lbt_sub;
+        LataOpcode op = args[3] ? (sub ? LISA_X86SUB_D : LISA_X86ADD_D)
+                                : (sub ? LISA_ARMSUB_W : LISA_ARMADD_W);
+
+        /* Keep the flag producer and snapshot in one lowering. */
+        tcg_out32(s, lata_assemble(&(LataInsn){
+            .opcode = op,
+            /* AL for ARM, no condition operand for x86. */
+            .operands = { a1, a2, 14 },
+        }));
+        tcg_out32(s, lata_assemble(&(LataInsn){
+            .opcode = LISA_ARMMFFLAG,
+            .operands = { a0, 0x39 },
+        }));
+        break;
+    }
     case INDEX_op_lata_add:
     case INDEX_op_lata_sub:
     case INDEX_op_lata_and:
@@ -1620,6 +1639,8 @@ static TCGConstraintSetIndex tcg_target_op_def(TCGOpcode op)
     case INDEX_op_lata_xor:
     case INDEX_op_lata_andc:
     case INDEX_op_lata_orc:
+    case INDEX_op_lbt_add:
+    case INDEX_op_lbt_sub:
         return C_O1_I2(r, rZ, rZ);
     case INDEX_op_lata_addi:
         return C_O1_I1(r, r);
@@ -1764,6 +1785,14 @@ static void tcg_target_qemu_prologue(TCGContext *s)
 static void tcg_target_init(TCGContext *s)
 {
     unsigned long hwcap = qemu_getauxval(AT_HWCAP);
+
+#ifdef TCG_TARGET_HAS_lata_ir2
+    const char *lbt = getenv("LATS_AARCH64_LBT");
+
+    if (lbt && !strcmp(lbt, "1") && (hwcap & HWCAP_LOONGARCH_LBT_ARM)) {
+        lbt_nzcv_bits = (hwcap & HWCAP_LOONGARCH_LBT_X86) ? 64 : 32;
+    }
+#endif
 
     /* Server and desktop class cpus have UAL; embedded cpus do not. */
     if (!(hwcap & HWCAP_LOONGARCH_UAL)) {

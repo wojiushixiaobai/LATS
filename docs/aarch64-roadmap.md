@@ -121,6 +121,24 @@ SP、PSTATE。客户机检查内存回读、NZCV、SVC 的 ELR 和异常类别�
 `ISB`，运行该块并回报结果。两种线程模式各对照默认与 IR2 路径，逐轮检查
 64 个结果及候选指令序列。该协议验证跨核失效，不覆盖无同步的并发写入。
 
+## 可选 LBT 算术标志
+
+在 LoongArch64 上单独设置 `LATS_AARCH64_LBT=1`，可对移位量为零的
+寄存器 ADDS/SUBS（含 CMN/CMP）启用硬件标志计算。默认关闭，与
+`LATS_AARCH64_LATA` 的整块选择独立。启动时读取宿主 HWCAP，W 需要
+LBT_ARM，X 还需要 LBT_X86。能力不足时对应宽度继续使用原 TCG。
+
+发码参考 [Berberis 的算法](https://github.com/factfinding/platform_frameworks_libs_binary_translation/blob/7dda1ee54512b9937368210734464902f5942b4b/lite_translator/arm64_to_loongarch64/lite_translate_region.cc#L3622-L3650)
+和[编码测试](https://github.com/factfinding/platform_frameworks_libs_binary_translation/blob/7dda1ee54512b9937368210734464902f5942b4b/assembler/loongarch64_test.cc#L338-L365)。
+单个 TCG 操作连续发出 ARMADD.W/ARMSUB.W（AL）或 X86ADD.D/X86SUB.D
+以及 ARMMFFLAG（掩码 0x39）。减法翻转 bit 29，将借位转换为架构 C。
+前端立即用 `gen_set_nzcv` 更新软件状态，数值和 W 零扩展沿用 TCG。
+不跨指令复用宿主标志。立即数、扩展寄存器和带进位运算保持原路径。
+
+运行 `meson test -C build-aarch64 test-aarch64-lata --print-errorlogs`
+可对照两个开关的组合、单指令 TB、同步异常返回和双核改码。性能需按
+负载单独测量。
+
 ## 提交与回归
 
 按代码缓存、翻译块、内存、vCPU、构建、测试和文档划分提交。先审查

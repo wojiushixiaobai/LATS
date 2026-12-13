@@ -4,6 +4,7 @@
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,13 +12,18 @@ from itertools import zip_longest
 from pathlib import Path
 
 
-def run_guest(kernel, enabled, thread=None):
+def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False):
     log = kernel.with_suffix(".log")
     env = os.environ.copy()
     env.pop("LATS_AARCH64_LATA", None)
+    env.pop("LATS_AARCH64_LBT", None)
+    if lbt:
+        env["LATS_AARCH64_LBT"] = "1"
     if enabled:
         env["LATS_AARCH64_LATA"] = "1"
     options = ["-accel", "tcg", "-d", "op_opt,cpu,nochain"]
+    if step:
+        options[1] += ",one-insn-per-tb=on"
     marker = b"State OK"
     if thread:
         options = ["-accel", f"tcg,thread={thread}", "-smp", "2",
@@ -34,6 +40,20 @@ def run_guest(kernel, enabled, thread=None):
     if guest.returncode or marker not in guest.stdout.splitlines():
         sys.exit(f"enabled={enabled} exit={guest.returncode}: "
                  f"{guest.stdout!r}\n{trace[-2000:]}")
+
+    # Linux LoongArch AT_HWCAP bits 11 (ARM) and 10 (x86).
+    auxv = Path("/proc/self/auxv").read_bytes()
+    hwcap = dict(struct.iter_unpack("QQ", auxv))[16]
+    widths = set()
+    if lbt and hwcap & (1 << 11):
+        widths.add("0")
+        if not thread and hwcap & (1 << 10):
+            widths.add("1")
+    ops = set(re.findall(r"^ lbt_(add|sub) .*?,\$0x([01]) ", trace, re.M))
+    expected = {(op, width) for width in widths
+                for op in (["sub"] if thread else ["add", "sub"])}
+    if ops != expected:
+        sys.exit(f"{lbt=} {thread=} {ops=} {expected=}")
 
     # Check dependent writes and both versions of the patched block.
     ops = re.findall(r"^ lata_addi (\S+)", trace, re.MULTILINE)
@@ -55,8 +75,8 @@ def run_guest(kernel, enabled, thread=None):
     fallback = ("x21,x2,$0x7", "x22,x21,$0x8", "x24,x23,$0x9",
                 "x25,x2,$0xa", "x26,x25,$0xb",
                 "x15,x2,$0x800", "x3,x2,$0x3")
-    if ops != expected or any(f" add_i64 {args} " not in trace
-                              for args in fallback):
+    if not step and (ops != expected or any(
+            f" add_i64 {args} " not in trace for args in fallback)):
         sys.exit(f"enabled={enabled} unexpected lowering: {ops}\n{trace}")
 
     # Exclude host addresses and IR. Keep PC, X0-X30, SP and PSTATE.
@@ -83,14 +103,20 @@ def build_guest(kernel, name):
 with tempfile.TemporaryDirectory() as directory:
     kernel = Path(directory) / "guest.elf"
     build_guest(kernel, "lata-a64.S")
-    baseline = run_guest(kernel, False)
-    candidate = run_guest(kernel, True)
-    for index, (ref, got) in enumerate(zip_longest(baseline, candidate)):
-        if ref != got:
-            sys.exit(f"TB {index} differs:\nTCG:\n{ref}\nCandidate:\n{got}")
-    print(f"{len(baseline)} matching TB entries")
+    for step in (False, True):
+        baseline = run_guest(kernel, False, step=step)
+        for enabled, lbt in [(False, True)] if step else [
+                (True, False), (False, True), (True, True)]:
+            candidate = run_guest(kernel, enabled, lbt=lbt, step=step)
+            pairs = zip_longest(baseline, candidate)
+            for index, (ref, got) in enumerate(pairs):
+                if ref != got:
+                    sys.exit(f"TB {index} differs:\nTCG:\n{ref}"
+                             f"\nCandidate:\n{got}")
+            print(f"{step=} {enabled=} {lbt=} {len(baseline)} TBs matched")
     build_guest(kernel, "lata-smp-a64.S")
     for thread in ("single", "multi"):
         for enabled in (False, True):
-            run_guest(kernel, enabled, thread)
-            print(f"{thread=} {enabled=} 64 cross-CPU patches verified")
+            for lbt in (False, True):
+                run_guest(kernel, enabled, thread, lbt=lbt)
+                print(f"{thread=} {enabled=} {lbt=} 64 patches verified")

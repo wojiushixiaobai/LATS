@@ -4645,6 +4645,7 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
     TCGv_i64 tcg_rd = cpu_reg(s, rd);
     TCGv_i64 tcg_rn, tcg_rm;
     TCGv_i64 tcg_result;
+    bool use_lbt = false;
 
     if ((shift_type == 3) || (!sf && (imm6 > 31))) {
         unallocated_encoding(s);
@@ -4658,14 +4659,29 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
 
     tcg_result = tcg_temp_new_i64();
 
-    if (!setflags) {
+#ifdef TCG_TARGET_HAS_lata_ir2
+    use_lbt = setflags && !imm6 && lbt_nzcv_bits >= (sf ? 64 : 32);
+    if (use_lbt) {
+        TCGv_i64 flags = tcg_temp_new_i64();
+
+        tcg_gen_op4i_i64(sub_op ? INDEX_op_lbt_sub : INDEX_op_lbt_add,
+                         flags, tcg_rn, tcg_rm, sf);
+        if (sub_op) {
+            /* Direct SUB reports borrow. AArch64 C means no borrow. */
+            tcg_gen_xori_i64(flags, flags, 1u << 29);
+        }
+        gen_set_nzcv(flags);
+    }
+#endif
+    if (!setflags || use_lbt) {
         if (sub_op) {
             tcg_gen_sub_i64(tcg_result, tcg_rn, tcg_rm);
         } else {
             tcg_gen_add_i64(tcg_result, tcg_rn, tcg_rm);
         }
 #ifdef TCG_TARGET_HAS_lata_ir2
-        if (lata_candidate(s) && !imm6 && rd != 31 && rn != 31 && rm != 31) {
+        if (!setflags && lata_candidate(s) && !imm6 &&
+            rd != 31 && rn != 31 && rm != 31) {
             lata_record(s, sub_op ? INDEX_op_lata_sub : INDEX_op_lata_add, 0);
         }
 #endif
