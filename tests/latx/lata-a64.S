@@ -318,6 +318,37 @@ sp_mask:
 	b	restore_sp
 restore_sp:
 	mov	sp, x19
+	mov	x21, #0x8000000000000000
+	mov	x22, #0x80000000
+	mov	x23, #-1
+	/* Seed C and V, then check that TST clears both. */
+	mov	x24, #0x30000000
+	msr	nzcv, x24
+	b	tst_w
+tst_w:
+	tst	w21, w23
+	b.ne	failed
+	b.cs	failed
+	b.vs	failed
+	b	tst_x
+tst_x:
+	tst	x21, x23
+	b.pl	failed
+	tst	w23, #0x800
+	b.eq	failed
+	bics	wzr, w22, w21
+	b.pl	failed
+	bics	xzr, x21, x23
+	b.ne	failed
+	mov	x24, sp
+	cmp	x24, x19
+	b.ne	failed
+	b	shifted_test
+shifted_test:
+	add	x25, x22, #25
+	tst	x25, x23, lsr #1
+	add	x26, x25, #26
+	b.eq	failed
 	mov	x0, #4
 	adr	x1, message
 	hlt	#0xf000

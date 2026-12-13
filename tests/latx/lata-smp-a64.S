@@ -46,6 +46,8 @@ wait_patch:
 	isb
 	b	patch
 report:
+	tst	w11, #0x7f
+	b.eq	failed
 	stlr	w11, [x4]
 	b	wait_patch
 

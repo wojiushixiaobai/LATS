@@ -88,7 +88,8 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
   加减立即数的带符号增量限于 -2048 至 2047。AND、ANDS、ORR、EOR
   支持解码后不超过 0xfff 的掩码。若前端已将 AND #255 折叠为零扩展，
   保留整块原始 IR。寄存器形式要求
-  移位量为零且不扩展。排除寄存器编号 31（SP 或 ZR）。单步或非零 BTYPE 走原路径。
+  移位量为零且不扩展。仅 ANDS（含 TST）和 BICS 的目标允许编号 31，
+  其结果用于生成标志，不写 SP。源编号 31、单步或非零 BTYPE 走原路径。
   [ARM 前端](../target/arm/tcg/translate-a64.c) 在当前 TB 的 TCG 内存池
   中记录连续符合条件的操作与立即数。仅当分支前每条指令都符合条件时，
   才原位改为对应的 `lata_*` 操作，保持执行顺序。
@@ -99,7 +100,7 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
   `ORN`、`ANDI`、`ORI` 或 `XORI`。
   使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
   每次写 W 寄存器后保留原有的 32 位零扩展，后续指令可直接读取 X 寄存器。
-  ANDS 和 BICS 沿用 `gen_logic_CC` 更新 N/Z 并清零 C/V，其他候选不改标志。
+  ANDS、TST 和 BICS 沿用 `gen_logic_CC` 更新 N/Z 并清零 C/V，其他候选不改标志。
   保留每条指令的 `insn_start`、TB 入口中断检查
   和 `gen_goto_tb`。PC 相对模式在链接前更新 PC，其他模式在未链接出口
   更新 PC。未进入 TB 时由 `arm_cpu_synchronize_from_tb` 同步。

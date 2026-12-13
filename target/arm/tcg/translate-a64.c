@@ -4239,7 +4239,9 @@ static bool gen_rri_log(DisasContext *s, arg_rri_log *a, bool set_cc,
 
     fn(tcg_rd, tcg_rn, imm);
 #ifdef TCG_TARGET_HAS_lata_ir2
-    if (lata_candidate(s) && a->rd != 31 && a->rn != 31 && imm <= 0xfff) {
+    /* Rd == 31 discards the TST result, but denotes SP without flags. */
+    if (lata_candidate(s) && (set_cc || a->rd != 31) &&
+        a->rn != 31 && imm <= 0xfff) {
         /* Only rewrite three-argument ops, not e.g. ext8u for AND #255. */
         switch (tcg_last_op()->opc) {
         case INDEX_op_and_i64:
@@ -4590,7 +4592,7 @@ static void disas_logic_reg(DisasContext *s, uint32_t insn)
 
 #ifdef TCG_TARGET_HAS_lata_ir2
     if (lata_candidate(s) && !shift_amount &&
-        rd != 31 && rn != 31 && rm != 31) {
+        (opc == 3 || rd != 31) && rn != 31 && rm != 31) {
         static const TCGOpcode logic[] = {
             [0] = INDEX_op_lata_and,
             [1] = INDEX_op_lata_or,

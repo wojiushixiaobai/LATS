@@ -82,8 +82,11 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     expected_regs = logic + ["add"] + logic + ["add", "sub"]
     expected_regs += ["or", "andc", "xor", "and", "andc", "and", "andc"]
     expected_regs += ["andi", "ori", "xori", "andi"] * 2
+    expected_regs += ["andi", "and", "and", "andi", "andc", "andc"]
     if thread:
         expected_regs = ["andi", "and"] * 64
+        # The report TB is translated once after the first patch.
+        expected_regs.insert(2, "andi")
     if reg_ops != (expected_regs if enabled else []):
         sys.exit(f"enabled={enabled} unexpected register ops: {reg_ops}")
     if thread:
@@ -95,14 +98,15 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     expected = ["x1,x0,$0x7ff", "x2,x1,$0xfffffffffffff800",
                 "x17,x2,$0x2", "x17,x17,$0xffffffffffffffff", "x18,x17,$0x8",
                 "x16,x2,$0x2", "x19,x16,$0xffffffffffffffff", "x27,x19,$0x1",
-                "lr,x29,$0x4", "x11,x5,$0x1", "x11,x5,$0x2"] if enabled else []
+                "lr,x29,$0x4", "x11,x5,$0x1", "x11,x5,$0x2",
+                "x18,x17,$0x17"] if enabled else []
     fallback = ("x21,x2,$0x7", "x22,x21,$0x8", "x24,x23,$0x9",
                 "x25,x2,$0xa", "x26,x25,$0xb",
                 "x15,x2,$0x800", "x3,x2,$0x3",
                 "x16,x12,$0x11", "x18,x17,$0x12",
                 "x12,x23,$0x13", "x14,x13,$0x14",
                 "x15,x14,$0x15", "x17,x16,$0x16",
-                "x18,x17,$0x17", "x20,x18,$0x18")
+                "x20,x18,$0x18", "x25,x22,$0x19", "x26,x25,$0x1a")
     if not step and (ops != expected or any(
             f" add_i64 {args} " not in trace for args in fallback)):
         sys.exit(f"enabled={enabled} unexpected lowering: {ops}\n{trace}")
