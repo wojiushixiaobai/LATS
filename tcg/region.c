@@ -32,16 +32,7 @@
 #include "tcg/tcg.h"
 #include "exec/translation-block.h"
 #include "tcg-internal.h"
-#ifdef CONFIG_LATS_AARCH64
-
-
-struct tcg_region_tree {
-    QemuMutex lock;
-    QTree *tree;
-    /* padding to avoid false sharing is computed at run-time */
-};
-
-#else
+#ifdef CONFIG_LATS_X86_64
 #include "tcg/tcg-split-tb.h"
 #include "target/i386/latx/include/latx-perfmap.h"
 #include "target/i386/latx/include/latx-options.h"
@@ -52,6 +43,15 @@ extern void latxs_external_tu_stub_reset(unsigned mtcc);
 #endif
 #define LATX_SLEB_BUFF_COEF 10
 #define LATX_TB_BUFF_COEF   1
+#else
+
+
+struct tcg_region_tree {
+    QemuMutex lock;
+    QTree *tree;
+    /* padding to avoid false sharing is computed at run-time */
+};
+
 #endif
 /*
  * We divide code_gen_buffer into equally-sized "regions" that TCG threads
@@ -64,17 +64,17 @@ struct tcg_region_state {
 
     /* fields set at init time */
     void *start_aligned;
-#ifdef CONFIG_LATS_AARCH64
-    void *after_prologue;
-#else
+#ifdef CONFIG_LATS_X86_64
     uint64_t after_prologue[MTCC_NR];
+#else
+    void *after_prologue;
 #endif
     size_t n;
     size_t size; /* size of one region */
     size_t stride; /* .size + guard size */
     size_t total_size; /* size of entire buffer, >= n * stride */
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     size_t n_mtcc;
     /*
      * eg. if   n = 8, MTCC_NR = 2,
@@ -97,7 +97,7 @@ struct tcg_region_state {
     /* fields protected by the lock */
     size_t current; /* current region index */
     size_t agg_size_full; /* aggregate size of full regions */
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     void *tb_gen_buffer[MTCC_NR];
     size_t tb_gen_offset[MTCC_NR];
     size_t tb_gen_size[MTCC_NR];
@@ -109,16 +109,7 @@ struct tcg_region_state {
 
 static struct tcg_region_state region;
 
-#ifdef CONFIG_LATS_AARCH64
-/*
- * This is an array of struct tcg_region_tree's, with padding.
- * We use void * to simplify the computation of region_trees[i]; each
- * struct is found every tree_size bytes.
- */
-static void *region_trees;
-static size_t tree_size;
-
-#else
+#ifdef CONFIG_LATS_X86_64
 void latxs_tr_tcg_region_offset(uint64_t offset, int mtcc_id);
 
 extern void tcg_region_get_info(size_t *size, int *n_mtcc, int *mtcc_n);
@@ -159,6 +150,15 @@ static void tcg_region_get_range(int mtcc_id, uint64_t *base, uint64_t *size,
             - (*base - mtcc_base);
 }
 
+#else
+/*
+ * This is an array of struct tcg_region_tree's, with padding.
+ * We use void * to simplify the computation of region_trees[i]; each
+ * struct is found every tree_size bytes.
+ */
+static void *region_trees;
+static size_t tree_size;
+
 #endif
 bool in_code_gen_buffer(const void *p)
 {
@@ -193,206 +193,7 @@ void *tcg_splitwx_to_rw(const void *rx)
 }
 #endif /* CONFIG_DEBUG_TCG */
 
-#ifdef CONFIG_LATS_AARCH64
-/* compare a pointer @ptr and a tb_tc @s */
-static int ptr_cmp_tb_tc(const void *ptr, const struct tb_tc *s)
-{
-    if (ptr >= s->ptr + s->size) {
-        return 1;
-    } else if (ptr < s->ptr) {
-        return -1;
-    }
-    return 0;
-}
-
-static gint tb_tc_cmp(gconstpointer ap, gconstpointer bp, gpointer userdata)
-{
-    const struct tb_tc *a = ap;
-    const struct tb_tc *b = bp;
-
-    /*
-     * When both sizes are set, we know this isn't a lookup.
-     * This is the most likely case: every TB must be inserted; lookups
-     * are a lot less frequent.
-     */
-    if (likely(a->size && b->size)) {
-        if (a->ptr > b->ptr) {
-            return 1;
-        } else if (a->ptr < b->ptr) {
-            return -1;
-        }
-        /* a->ptr == b->ptr should happen only on deletions */
-        g_assert(a->size == b->size);
-        return 0;
-    }
-    /*
-     * All lookups have either .size field set to 0.
-     * From the glib sources we see that @ap is always the lookup key. However
-     * the docs provide no guarantee, so we just mark this case as likely.
-     */
-    if (likely(a->size == 0)) {
-        return ptr_cmp_tb_tc(a->ptr, b);
-    }
-    return ptr_cmp_tb_tc(b->ptr, a);
-}
-
-static void tb_destroy(gpointer value)
-{
-    TranslationBlock *tb = value;
-    qemu_spin_destroy(&tb->jmp_lock);
-}
-
-static void tcg_region_trees_init(void)
-{
-    size_t i;
-
-    tree_size = ROUND_UP(sizeof(struct tcg_region_tree), qemu_dcache_linesize);
-    region_trees = qemu_memalign(qemu_dcache_linesize, region.n * tree_size);
-    for (i = 0; i < region.n; i++) {
-        struct tcg_region_tree *rt = region_trees + i * tree_size;
-
-        qemu_mutex_init(&rt->lock);
-        rt->tree = q_tree_new_full(tb_tc_cmp, NULL, NULL, tb_destroy);
-    }
-}
-
-static struct tcg_region_tree *tc_ptr_to_region_tree(const void *p)
-{
-    size_t region_idx;
-
-    /*
-     * Like tcg_splitwx_to_rw, with no assert.  The pc may come from
-     * a signal handler over which the caller has no control.
-     */
-    if (!in_code_gen_buffer(p)) {
-        p -= tcg_splitwx_diff;
-        if (!in_code_gen_buffer(p)) {
-            return NULL;
-        }
-    }
-
-    if (p < region.start_aligned) {
-        region_idx = 0;
-    } else {
-        ptrdiff_t offset = p - region.start_aligned;
-
-        if (offset > region.stride * (region.n - 1)) {
-            region_idx = region.n - 1;
-        } else {
-            region_idx = offset / region.stride;
-        }
-    }
-    return region_trees + region_idx * tree_size;
-}
-
-void tcg_tb_insert(TranslationBlock *tb)
-{
-    struct tcg_region_tree *rt = tc_ptr_to_region_tree(tb->tc.ptr);
-
-    g_assert(rt != NULL);
-    qemu_mutex_lock(&rt->lock);
-    q_tree_insert(rt->tree, &tb->tc, tb);
-    qemu_mutex_unlock(&rt->lock);
-}
-
-void tcg_tb_remove(TranslationBlock *tb)
-{
-    struct tcg_region_tree *rt = tc_ptr_to_region_tree(tb->tc.ptr);
-
-    g_assert(rt != NULL);
-    qemu_mutex_lock(&rt->lock);
-    q_tree_remove(rt->tree, &tb->tc);
-    qemu_mutex_unlock(&rt->lock);
-}
-
-/*
- * Find the TB 'tb' such that
- * tb->tc.ptr <= tc_ptr < tb->tc.ptr + tb->tc.size
- * Return NULL if not found.
- */
-TranslationBlock *tcg_tb_lookup(uintptr_t tc_ptr)
-{
-    struct tcg_region_tree *rt = tc_ptr_to_region_tree((void *)tc_ptr);
-    TranslationBlock *tb;
-    struct tb_tc s = { .ptr = (void *)tc_ptr };
-
-    if (rt == NULL) {
-        return NULL;
-    }
-
-    qemu_mutex_lock(&rt->lock);
-    tb = q_tree_lookup(rt->tree, &s);
-    qemu_mutex_unlock(&rt->lock);
-    return tb;
-}
-
-static void tcg_region_tree_lock_all(void)
-{
-    size_t i;
-
-    for (i = 0; i < region.n; i++) {
-        struct tcg_region_tree *rt = region_trees + i * tree_size;
-
-        qemu_mutex_lock(&rt->lock);
-    }
-}
-
-static void tcg_region_tree_unlock_all(void)
-{
-    size_t i;
-
-    for (i = 0; i < region.n; i++) {
-        struct tcg_region_tree *rt = region_trees + i * tree_size;
-
-        qemu_mutex_unlock(&rt->lock);
-    }
-}
-
-void tcg_tb_foreach(GTraverseFunc func, gpointer user_data)
-{
-    size_t i;
-
-    tcg_region_tree_lock_all();
-    for (i = 0; i < region.n; i++) {
-        struct tcg_region_tree *rt = region_trees + i * tree_size;
-
-        q_tree_foreach(rt->tree, func, user_data);
-    }
-    tcg_region_tree_unlock_all();
-}
-
-size_t tcg_nb_tbs(void)
-{
-    size_t nb_tbs = 0;
-    size_t i;
-
-    tcg_region_tree_lock_all();
-    for (i = 0; i < region.n; i++) {
-        struct tcg_region_tree *rt = region_trees + i * tree_size;
-
-        nb_tbs += q_tree_nnodes(rt->tree);
-    }
-    tcg_region_tree_unlock_all();
-    return nb_tbs;
-}
-
-static void tcg_region_tree_reset_all(void)
-{
-    size_t i;
-
-    tcg_region_tree_lock_all();
-    for (i = 0; i < region.n; i++) {
-        struct tcg_region_tree *rt = region_trees + i * tree_size;
-
-        /* Increment the refcount first so that destroy acts as a reset */
-        q_tree_ref(rt->tree);
-        q_tree_destroy(rt->tree);
-    }
-    tcg_region_tree_unlock_all();
-}
-
-static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend)
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_TCG_REGION_TREE_ENABLE
 
 static void tb_destroy(gpointer value)
@@ -604,6 +405,205 @@ size_t tcg_nb_tbs(void) { return 0; }
 
 static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend,
         int is_after_prologue)
+#else
+/* compare a pointer @ptr and a tb_tc @s */
+static int ptr_cmp_tb_tc(const void *ptr, const struct tb_tc *s)
+{
+    if (ptr >= s->ptr + s->size) {
+        return 1;
+    } else if (ptr < s->ptr) {
+        return -1;
+    }
+    return 0;
+}
+
+static gint tb_tc_cmp(gconstpointer ap, gconstpointer bp, gpointer userdata)
+{
+    const struct tb_tc *a = ap;
+    const struct tb_tc *b = bp;
+
+    /*
+     * When both sizes are set, we know this isn't a lookup.
+     * This is the most likely case: every TB must be inserted; lookups
+     * are a lot less frequent.
+     */
+    if (likely(a->size && b->size)) {
+        if (a->ptr > b->ptr) {
+            return 1;
+        } else if (a->ptr < b->ptr) {
+            return -1;
+        }
+        /* a->ptr == b->ptr should happen only on deletions */
+        g_assert(a->size == b->size);
+        return 0;
+    }
+    /*
+     * All lookups have either .size field set to 0.
+     * From the glib sources we see that @ap is always the lookup key. However
+     * the docs provide no guarantee, so we just mark this case as likely.
+     */
+    if (likely(a->size == 0)) {
+        return ptr_cmp_tb_tc(a->ptr, b);
+    }
+    return ptr_cmp_tb_tc(b->ptr, a);
+}
+
+static void tb_destroy(gpointer value)
+{
+    TranslationBlock *tb = value;
+    qemu_spin_destroy(&tb->jmp_lock);
+}
+
+static void tcg_region_trees_init(void)
+{
+    size_t i;
+
+    tree_size = ROUND_UP(sizeof(struct tcg_region_tree), qemu_dcache_linesize);
+    region_trees = qemu_memalign(qemu_dcache_linesize, tree_size * region.n);
+    for (i = 0; i < region.n; i++) {
+        struct tcg_region_tree *rt = region_trees + i * tree_size;
+
+        qemu_mutex_init(&rt->lock);
+        rt->tree = q_tree_new_full(tb_tc_cmp, NULL, NULL, tb_destroy);
+    }
+}
+
+static struct tcg_region_tree *tc_ptr_to_region_tree(const void *p)
+{
+    size_t region_idx;
+
+    /*
+     * Like tcg_splitwx_to_rw, with no assert.  The pc may come from
+     * a signal handler over which the caller has no control.
+     */
+    if (!in_code_gen_buffer(p)) {
+        p -= tcg_splitwx_diff;
+        if (!in_code_gen_buffer(p)) {
+            return NULL;
+        }
+    }
+
+    if (p < region.start_aligned) {
+        region_idx = 0;
+    } else {
+        ptrdiff_t offset = p - region.start_aligned;
+
+        if (offset > region.stride * (region.n - 1)) {
+            region_idx = region.n - 1;
+        } else {
+            region_idx = offset / region.stride;
+        }
+    }
+    return region_trees + region_idx * tree_size;
+}
+
+void tcg_tb_insert(TranslationBlock *tb)
+{
+    struct tcg_region_tree *rt = tc_ptr_to_region_tree(tb->tc.ptr);
+
+    g_assert(rt != NULL);
+    qemu_mutex_lock(&rt->lock);
+    q_tree_insert(rt->tree, &tb->tc, tb);
+    qemu_mutex_unlock(&rt->lock);
+}
+
+void tcg_tb_remove(TranslationBlock *tb)
+{
+    struct tcg_region_tree *rt = tc_ptr_to_region_tree(tb->tc.ptr);
+
+    g_assert(rt != NULL);
+    qemu_mutex_lock(&rt->lock);
+    q_tree_remove(rt->tree, &tb->tc);
+    qemu_mutex_unlock(&rt->lock);
+}
+
+/*
+ * Find the TB 'tb' such that
+ * tb->tc.ptr <= tc_ptr < tb->tc.ptr + tb->tc.size
+ * Return NULL if not found.
+ */
+TranslationBlock *tcg_tb_lookup(uintptr_t tc_ptr)
+{
+    struct tcg_region_tree *rt = tc_ptr_to_region_tree((void *)tc_ptr);
+    TranslationBlock *tb;
+    struct tb_tc s = { .ptr = (void *)tc_ptr };
+
+    if (rt == NULL) {
+        return NULL;
+    }
+
+    qemu_mutex_lock(&rt->lock);
+    tb = q_tree_lookup(rt->tree, &s);
+    qemu_mutex_unlock(&rt->lock);
+    return tb;
+}
+
+static void tcg_region_tree_lock_all(void)
+{
+    size_t i;
+
+    for (i = 0; i < region.n; i++) {
+        struct tcg_region_tree *rt = region_trees + i * tree_size;
+
+        qemu_mutex_lock(&rt->lock);
+    }
+}
+
+static void tcg_region_tree_unlock_all(void)
+{
+    size_t i;
+
+    for (i = 0; i < region.n; i++) {
+        struct tcg_region_tree *rt = region_trees + i * tree_size;
+
+        qemu_mutex_unlock(&rt->lock);
+    }
+}
+
+void tcg_tb_foreach(GTraverseFunc func, gpointer user_data)
+{
+    size_t i;
+
+    tcg_region_tree_lock_all();
+    for (i = 0; i < region.n; i++) {
+        struct tcg_region_tree *rt = region_trees + i * tree_size;
+
+        q_tree_foreach(rt->tree, func, user_data);
+    }
+    tcg_region_tree_unlock_all();
+}
+
+size_t tcg_nb_tbs(void)
+{
+    size_t nb_tbs = 0;
+    size_t i;
+
+    tcg_region_tree_lock_all();
+    for (i = 0; i < region.n; i++) {
+        struct tcg_region_tree *rt = region_trees + i * tree_size;
+
+        nb_tbs += q_tree_nnodes(rt->tree);
+    }
+    tcg_region_tree_unlock_all();
+    return nb_tbs;
+}
+
+static void tcg_region_tree_reset_all(void)
+{
+    size_t i;
+
+    tcg_region_tree_lock_all();
+    for (i = 0; i < region.n; i++) {
+        struct tcg_region_tree *rt = region_trees + i * tree_size;
+
+        /* Increment the refcount first so that destroy acts as a reset */
+        q_tree_ref(rt->tree);
+        q_tree_destroy(rt->tree);
+    }
+    tcg_region_tree_unlock_all();
+}
+
+static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend)
 #endif
 {
     void *start, *end;
@@ -611,10 +611,7 @@ static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend,
     start = region.start_aligned + curr_region * region.stride;
     end = start + region.size;
 
-#ifdef CONFIG_LATS_AARCH64
-    if (curr_region == 0) {
-        start = region.after_prologue;
-#else
+#ifdef CONFIG_LATS_X86_64
     uint32_t mtcc_id = curr_region / region.mtcc_n;
     if (option_region_prologue) {
         if (is_after_prologue || region.after_prologue[mtcc_id]) {
@@ -622,6 +619,9 @@ static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend,
         }
     } else if (is_after_prologue) {
         start = (void *) (uint64_t)region.after_prologue[mtcc_id];
+#else
+    if (curr_region == 0) {
+        start = region.after_prologue;
 #endif
     }
     /* The final region may have a few extra pages due to earlier rounding. */
@@ -633,9 +633,7 @@ static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend,
     *pend = end;
 }
 
-#ifdef CONFIG_LATS_AARCH64
-static void tcg_region_assign(TCGContext *s, size_t curr_region)
-#else
+#ifdef CONFIG_LATS_X86_64
 static void tcg_region_copy_prologue(size_t curr_region)
 {
     uint32_t mtcc_id = curr_region / region.mtcc_n;
@@ -652,14 +650,13 @@ static void tcg_region_copy_prologue(size_t curr_region)
 
 static void tcg_region_assign(TCGContext *s, size_t curr_region,
         int is_after_prologue)
+#else
+static void tcg_region_assign(TCGContext *s, size_t curr_region)
 #endif
 {
     void *start, *end;
 
-#ifdef CONFIG_LATS_AARCH64
-    tcg_region_bounds(curr_region, &start, &end);
-
-#else
+#ifdef CONFIG_LATS_X86_64
     tcg_region_bounds(curr_region, &start, &end, is_after_prologue);
 
     if (option_region_prologue) {
@@ -671,12 +668,15 @@ static void tcg_region_assign(TCGContext *s, size_t curr_region,
         uint32_t curr_region_in_mtcc = curr_region % region.mtcc_n;
         latxs_tr_tcg_region_offset(curr_region_in_mtcc * region.stride, mtcc_id);
     }
+#else
+    tcg_region_bounds(curr_region, &start, &end);
+
 #endif
     s->code_gen_buffer = start;
     s->code_gen_ptr = start;
     s->code_gen_buffer_size = end - start;
     s->code_gen_highwater = end - TCG_HIGHWATER;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #if !defined(CONFIG_TCG_REGION_TREE_ENABLE)
     /* leave space for TBMini for the 1st TB */
     if (option_split_tb) {
@@ -725,7 +725,7 @@ int reset_region_offset(int offset, uint32_t mtcc_id)
 
 static bool tcg_region_alloc__locked(TCGContext *s)
 {
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     if (qemu_tcg_mtcc_enabled()) {
 #ifdef CONFIG_LATX_PRINT
         printf("%s tcgcontext %p mtcc %d\n",
@@ -756,10 +756,10 @@ static bool tcg_region_alloc__locked(TCGContext *s)
     if (region.current == region.n) {
         return true;
     }
-#ifdef CONFIG_LATS_AARCH64
-    tcg_region_assign(s, region.current);
-#else
+#ifdef CONFIG_LATS_X86_64
     tcg_region_assign(s, region.current, 0);
+#else
+    tcg_region_assign(s, region.current);
 #endif
     region.current++;
     return false;
@@ -782,7 +782,7 @@ bool tcg_region_alloc(TCGContext *s)
     }
     qemu_mutex_unlock(&region.lock);
     return err;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 }
 
 /* Reserve a code/data block without flushing; the caller owns the stream. */
@@ -833,14 +833,7 @@ void tcg_region_reset_all(void)
     unsigned int i;
 
     qemu_mutex_lock(&region.lock);
-#ifdef CONFIG_LATS_AARCH64
-    region.current = 0;
-    region.agg_size_full = 0;
-
-    for (i = 0; i < n_ctxs; i++) {
-        TCGContext *s = qatomic_read(&tcg_ctxs[i]);
-        tcg_region_initial_alloc__locked(s);
-#else
+#ifdef CONFIG_LATS_X86_64
 #if !defined(CONFIG_TCG_REGION_TREE_ENABLE) && defined(CONFIG_LATX_TU) && \
     defined(QEMU_OSDEP_H)
     memset(lats_tu_chunk_hint, 0, sizeof(lats_tu_chunk_hint));
@@ -878,13 +871,18 @@ void tcg_region_reset_all(void)
             s = qatomic_read(&tcg_ctxs[i]);
             tcg_region_initial_alloc__locked(s);
         }
+#else
+    region.current = 0;
+    region.agg_size_full = 0;
+
+    for (i = 0; i < n_ctxs; i++) {
+        TCGContext *s = qatomic_read(&tcg_ctxs[i]);
+        tcg_region_initial_alloc__locked(s);
 #endif
     }
     qemu_mutex_unlock(&region.lock);
 
-#ifdef CONFIG_LATS_AARCH64
-    tcg_region_tree_reset_all();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_TCG_REGION_TREE_ENABLE
     tcg_region_tree_reset_all();
 #endif
@@ -935,6 +933,8 @@ void tcg_region_reset_mtcc(uint32_t mtcc_id)
     if (option_split_search) {
         region_reset_search(mtcc_id);
     }
+#else
+    tcg_region_tree_reset_all();
 #endif
 }
 
@@ -943,16 +943,16 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_cpus)
 #ifdef CONFIG_USER_ONLY
     return 1;
 #else
-#ifdef CONFIG_LATS_AARCH64
-    size_t n_regions;
-
-#else
+#ifdef CONFIG_LATS_X86_64
     return 32;
     size_t n_regions;
 
     if (tcg_cc_n_regions) {
         return tcg_cc_n_regions;
     }
+
+#else
+    size_t n_regions;
 
 #endif
     /*
@@ -963,10 +963,10 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_cpus)
      */
     /* Use a single region if all we have is one vCPU thread */
     if (max_cpus == 1 || !qemu_tcg_mttcg_enabled()) {
-#ifdef CONFIG_LATS_AARCH64
-        return 1;
-#else
+#ifdef CONFIG_LATS_X86_64
         return qemu_tcg_mtcc_enabled() ? MTCC_NR : 1;
+#else
+        return 1;
 #endif
     }
 
@@ -976,14 +976,14 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_cpus)
      */
     n_regions = tb_size / (2 * MiB);
     if (n_regions <= max_cpus) {
-#ifdef CONFIG_LATS_AARCH64
-        return max_cpus;
-    }
-    return MIN(n_regions, max_cpus * 8);
-#else
+#ifdef CONFIG_LATS_X86_64
         return max_cpus * (qemu_tcg_mtcc_enabled()?MTCC_NR:1);
     }
     return MIN(n_regions, max_cpus * 8 * (qemu_tcg_mtcc_enabled()?MTCC_NR:1));
+#else
+        return max_cpus;
+    }
+    return MIN(n_regions, max_cpus * 8);
 #endif
 #endif
 }
@@ -1016,10 +1016,10 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_cpus)
  * of the translator don't go too nuts with our default code gen
  * buffer lest we make things too hard for the OS.
  */
-#ifdef CONFIG_LATS_AARCH64
-#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (128 * MiB)
-#else
+#ifdef CONFIG_LATS_X86_64
 #define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)
+#else
+#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (128 * MiB)
 #endif
 #else
 /*
@@ -1027,10 +1027,10 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_cpus)
  * Users running large scale system emulation may want to tweak their
  * runtime setup via the tb-size control on the command line.
  */
-#ifdef CONFIG_LATS_AARCH64
-#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)
-#else
+#ifdef CONFIG_LATS_X86_64
 #define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (2 * GiB)
+#else
+#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)
 #endif
 #endif
 #endif
@@ -1038,7 +1038,7 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_cpus)
 #define DEFAULT_CODE_GEN_BUFFER_SIZE \
   (DEFAULT_CODE_GEN_BUFFER_SIZE_1 < MAX_CODE_GEN_BUFFER_SIZE \
    ? DEFAULT_CODE_GEN_BUFFER_SIZE_1 : MAX_CODE_GEN_BUFFER_SIZE)
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 #define ALIGNMENT_4GB           (4UL * 1024 * 1024 * 1024)
 #define ALIGNMENT_1MB           (1UL * 1024 * 1024)
@@ -1112,11 +1112,7 @@ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
 static int alloc_code_gen_buffer_anon(size_t size, int prot,
                                       int flags, Error **errp)
 {
-#ifdef CONFIG_LATS_AARCH64
-    void *buf;
-
-    buf = mmap(NULL, size, prot, flags, -1, 0);
-#else
+#ifdef CONFIG_LATS_X86_64
     void *buf, *buf_ptr, *ptr;
 
     ptr = mmap(NULL, ALIGNMENT_1MB, prot, flags, -1, 0);
@@ -1124,6 +1120,10 @@ static int alloc_code_gen_buffer_anon(size_t size, int prot,
     buf_ptr = (void*) ((uint64_t)buf_ptr - ALIGNMENT_4GB);
 
     buf = mmap(buf_ptr, size, prot, flags, -1, 0);
+#else
+    void *buf;
+
+    buf = mmap(NULL, size, prot, flags, -1, 0);
 #endif
     if (buf == MAP_FAILED) {
         error_setg_errno(errp, errno,
@@ -1131,14 +1131,14 @@ static int alloc_code_gen_buffer_anon(size_t size, int prot,
         return -1;
     }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     munmap(ptr, ALIGNMENT_1MB);
 
 #endif
     region.start_aligned = buf;
     region.total_size = size;
     return prot;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 }
 
 struct __attribute__((aligned(64))) TBAlign {
@@ -1597,14 +1597,14 @@ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
      * guard pages later.  We can go the other way with the same number
      * of syscalls, so always begin with PROT_NONE.
      */
-#ifdef CONFIG_LATS_AARCH64
-    prot = PROT_NONE;
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_TCG_REGION_GUARDPAGE
     prot = PROT_NONE;
 #else
     prot = (PROT_READ | PROT_WRITE | PROT_EXEC);
 #endif
+#else
+    prot = PROT_NONE;
 #endif
     flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #ifdef CONFIG_DARWIN
@@ -1646,19 +1646,19 @@ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
  * in practice. Multi-threaded guests share most if not all of their translated
  * code, which makes parallel code generation less appealing than in softmmu.
  */
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "latx-hack.h"
 #endif
 void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus)
 {
     const size_t page_size = qemu_real_host_page_size();
     size_t region_size;
-#ifdef CONFIG_LATS_AARCH64
-    int have_prot, need_prot;
-
-#else
+#ifdef CONFIG_LATS_X86_64
     int have_prot __attribute__((unused));
     int need_prot;
+
+#else
+    int have_prot, need_prot;
 
 #endif
     /* Size the buffer.  */
@@ -1671,7 +1671,7 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus)
             tb_size = MIN(DEFAULT_CODE_GEN_BUFFER_SIZE, tb_size);
         }
     }
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     if (qemu_tcg_mtcc_enabled()) {
         tb_size = tb_size * MTCC_NR;
     }
@@ -1685,7 +1685,7 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus)
 
     have_prot = alloc_code_gen_buffer(tb_size, splitwx, &error_fatal);
     assert(have_prot >= 0);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
     if (option_split_tb) {
         bool ok = alloc_tb_gen_buffer(tb_size / LATX_TB_BUFF_COEF);
@@ -1717,7 +1717,7 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus)
      * the buffer; we will assign those to the last region.
      */
     region.n = tcg_n_regions(tb_size, max_cpus);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     if (qemu_tcg_mtcc_enabled()) {
         region.mtcc_n = region.n / MTCC_NR;
         assert(region.n == region.mtcc_n * MTCC_NR);
@@ -1732,22 +1732,7 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus)
     g_assert(region_size >= 2 * page_size);
     region.stride = region_size;
 
-#ifdef CONFIG_LATS_AARCH64
-    /* Reserve space for guard pages. */
-    region.size = region_size - page_size;
-    region.total_size -= page_size;
-
-    /*
-     * The first region will be smaller than the others, via the prologue,
-     * which has yet to be allocated.  For now, the first region begins at
-     * the page boundary.
-     */
-    region.after_prologue = region.start_aligned;
-
-    /* init the region struct */
-    qemu_mutex_init(&region.lock);
-
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_TCG_REGION_GUARDPAGE
     /* Reserve space for guard pages. */
     region.size = region_size - page_size;
@@ -1787,6 +1772,21 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus)
         tcg_region_bounds(0, &start, &end, 0);
     }
 
+#else
+    /* Reserve space for guard pages. */
+    region.size = region_size - page_size;
+    region.total_size -= page_size;
+
+    /*
+     * The first region will be smaller than the others, via the prologue,
+     * which has yet to be allocated.  For now, the first region begins at
+     * the page boundary.
+     */
+    region.after_prologue = region.start_aligned;
+
+    /* init the region struct */
+    qemu_mutex_init(&region.lock);
+
 #endif
     /*
      * Set guard pages in the rw buffer, as that's the one into which
@@ -1800,35 +1800,7 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus)
         need_prot |= PROT_EXEC;
     }
 #endif
-#ifdef CONFIG_LATS_AARCH64
-    for (size_t i = 0, n = region.n; i < n; i++) {
-        void *start, *end;
-
-        tcg_region_bounds(i, &start, &end);
-        if (have_prot != need_prot) {
-            int rc;
-
-            if (need_prot == (PROT_READ | PROT_WRITE | PROT_EXEC)) {
-                rc = qemu_mprotect_rwx(start, end - start);
-            } else if (need_prot == (PROT_READ | PROT_WRITE)) {
-                rc = qemu_mprotect_rw(start, end - start);
-            } else {
-                g_assert_not_reached();
-            }
-            if (rc) {
-                error_setg_errno(&error_fatal, errno,
-                                 "mprotect of jit buffer");
-            }
-        }
-        if (have_prot != 0) {
-            /* Guard pages are nice for bug detection but are not essential. */
-            (void)qemu_mprotect_none(end, page_size);
-        }
-    }
-
-    tcg_region_trees_init();
-
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_TCG_REGION_GUARDPAGE
     for (size_t i = 0, n = region.n; i < n; i++) {
         void *start, *end;
@@ -1860,37 +1832,53 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus)
     tcg_region_trees_init();
 #endif
 
+#else
+    for (size_t i = 0, n = region.n; i < n; i++) {
+        void *start, *end;
+
+        tcg_region_bounds(i, &start, &end);
+        if (have_prot != need_prot) {
+            int rc;
+
+            if (need_prot == (PROT_READ | PROT_WRITE | PROT_EXEC)) {
+                rc = qemu_mprotect_rwx(start, end - start);
+            } else if (need_prot == (PROT_READ | PROT_WRITE)) {
+                rc = qemu_mprotect_rw(start, end - start);
+            } else {
+                g_assert_not_reached();
+            }
+            if (rc) {
+                error_setg_errno(&error_fatal, errno,
+                                 "mprotect of jit buffer");
+            }
+        }
+        if (have_prot != 0) {
+            /* Guard pages are nice for bug detection but are not essential. */
+            (void)qemu_mprotect_none(end, page_size);
+        }
+    }
+
+    tcg_region_trees_init();
+
 #endif
     /*
      * Leave the initial context initialized to the first region.
      * This will be the context into which we generate the prologue.
      * It is also the only context for CONFIG_USER_ONLY.
      */
-#ifdef CONFIG_LATS_AARCH64
-    tcg_region_initial_alloc__locked(&tcg_init_ctx);
-#else
+#ifdef CONFIG_LATS_X86_64
     int n = qemu_tcg_mtcc_enabled() ? MTCC_NR : 1;
     for (int i = 0; i < n; ++i) {
         tcg_region_initial_alloc__locked(&tcg_init_ctx[i]);
     }
+#else
+    tcg_region_initial_alloc__locked(&tcg_init_ctx);
 #endif
 }
 
 void tcg_region_prologue_set(TCGContext *s)
 {
-#ifdef CONFIG_LATS_AARCH64
-    /* Deduct the prologue from the first region.  */
-    g_assert(region.start_aligned == s->code_gen_buffer);
-    region.after_prologue = s->code_ptr;
-
-    /* Recompute boundaries of the first region. */
-    tcg_region_assign(s, 0);
-
-    /* Register the balance of the buffer with gdb. */
-    tcg_register_jit(tcg_splitwx_to_rx(region.after_prologue),
-                     region.start_aligned + region.total_size -
-                     region.after_prologue);
-#else
+#ifdef CONFIG_LATS_X86_64
     uint32_t mtcc_id = s->mtcc_id;
     /* Deduct the prologue from the first region.  */
     g_assert((region.start_aligned + mtcc_id * region.mtcc_n * region.stride) == s->code_gen_buffer);
@@ -1928,6 +1916,18 @@ void tcg_region_prologue_set(TCGContext *s)
     /*tcg_register_jit(tcg_splitwx_to_rx(region.after_prologue),*/
                      /*region.start_aligned + region.total_size -*/
                      /*region.after_prologue);*/
+#else
+    /* Deduct the prologue from the first region.  */
+    g_assert(region.start_aligned == s->code_gen_buffer);
+    region.after_prologue = s->code_ptr;
+
+    /* Recompute boundaries of the first region. */
+    tcg_region_assign(s, 0);
+
+    /* Register the balance of the buffer with gdb. */
+    tcg_register_jit(tcg_splitwx_to_rx(region.after_prologue),
+                     region.start_aligned + region.total_size -
+                     region.after_prologue);
 #endif
 }
 

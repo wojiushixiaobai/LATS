@@ -235,13 +235,13 @@ typedef struct TCGPool {
 #define TCG_POOL_CHUNK_SIZE 32768
 
 #define TCG_MAX_TEMPS 512
-#ifdef CONFIG_LATS_AARCH64
-#define TCG_MAX_INSNS 512
-
-#else
+#ifdef CONFIG_LATS_X86_64
 //#define TCG_MAX_INSNS 512
 //#define TCG_MAX_TEMPS 128
 #define TCG_MAX_INSNS 128
+
+#else
+#define TCG_MAX_INSNS 512
 
 #endif
 /* when the size of the arguments of a called function is smaller than
@@ -495,7 +495,7 @@ struct TCGContext {
     int nb_ops;
     TCGType addr_type;            /* TCG_TYPE_I32 or TCG_TYPE_I64 */
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     uint32_t mtcc_id;
 
 #endif
@@ -515,7 +515,7 @@ struct TCGContext {
     TCGTemp *frame_temp;
 
     TranslationBlock *gen_tb;     /* tb for which code is being generated */
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     unsigned long pre_locked_page0;
     unsigned long pre_locked_page1;
 #endif
@@ -590,11 +590,11 @@ static inline bool temp_readonly(TCGTemp *ts)
 }
 
 extern __thread TCGContext *tcg_ctx;
-#ifdef CONFIG_LATS_AARCH64
-extern const void *tcg_code_gen_epilogue;
-#else
+#ifdef CONFIG_LATS_X86_64
 extern __thread TCGContext *tcg_ctx_mtcc[];
 extern const void *tcg_code_gen_epilogue[];
+#else
+extern const void *tcg_code_gen_epilogue;
 #endif
 extern uintptr_t tcg_splitwx_diff;
 extern TCGv_env cpu_env;
@@ -763,10 +763,10 @@ static inline bool tcg_op_buf_full(void)
      * 16-bit unsigned offsets, TranslationBlock.jmp_reset_offset[]
      * and TCGContext.gen_insn_end_off[].
      */
-#ifdef CONFIG_LATS_AARCH64
-    return tcg_ctx->nb_ops >= 4000;
-#else
+#ifdef CONFIG_LATS_X86_64
     return tcg_ctx->nb_ops >= 8000;
+#else
+    return tcg_ctx->nb_ops >= 4000;
 #endif
 }
 
@@ -776,16 +776,16 @@ static inline bool tcg_op_buf_full(void)
 void *tcg_malloc_internal(TCGContext *s, int size);
 void tcg_pool_reset(TCGContext *s);
 TranslationBlock *tcg_tb_alloc(TCGContext *s);
-#ifdef CONFIG_LATS_AARCH64
-
-void tcg_region_reset_all(void);
-
-#else
+#ifdef CONFIG_LATS_X86_64
 TranslationBlock *tcg_tb_alloc_full(TCGContext *s);
 
 void tcg_region_reset_all(void);
 void tcg_region_reset_mtcc(uint32_t mtcc_id);
 void *tcg_region_alloc_data(TCGContext *s, size_t size);
+
+#else
+
+void tcg_region_reset_all(void);
 
 #endif
 size_t tcg_code_size(void);
@@ -1136,12 +1136,12 @@ static inline size_t tcg_current_code_size(TCGContext *s)
 uintptr_t tcg_qemu_tb_exec(CPUArchState *env, const void *tb_ptr);
 #else
 typedef uintptr_t tcg_prologue_fn(CPUArchState *env, const void *tb_ptr);
-#ifdef CONFIG_LATS_AARCH64
-extern tcg_prologue_fn *tcg_qemu_tb_exec;
-#else
+#ifdef CONFIG_LATS_X86_64
 typedef uintptr_t tcg_prologue_fn2(const void *tb_ptr, CPUArchState *env);
 extern tcg_prologue_fn *tcg_qemu_tb_exec[];
 extern tcg_prologue_fn2 *tcg_qemu_tb_exec2[];
+#else
+extern tcg_prologue_fn *tcg_qemu_tb_exec;
 #endif
 #endif
 
@@ -1186,7 +1186,7 @@ static inline const TCGOpcode *tcg_swap_vecop_list(const TCGOpcode *n)
 }
 
 bool tcg_can_emit_vecop_list(const TCGOpcode *, TCGType, unsigned);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 void latxs_aot_ir2_jmp_far(uint32_t *pinsn, int offset, int link);
 void latxs_aot_ir2_jmp_near(uint32_t *pinsn, int offset, int link);
 int reset_region_offset(int offset, uint32_t mtcc_id);

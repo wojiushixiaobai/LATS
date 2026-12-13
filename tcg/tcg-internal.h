@@ -29,16 +29,16 @@
 
 #define TCG_HIGHWATER 1024
 
-#ifdef CONFIG_LATS_AARCH64
-extern TCGContext tcg_init_ctx;
-#else
+#ifdef CONFIG_LATS_X86_64
 extern TCGContext tcg_init_ctx[];
+#else
+extern TCGContext tcg_init_ctx;
 #endif
 extern TCGContext **tcg_ctxs;
 extern unsigned int tcg_cur_ctxs;
 extern unsigned int tcg_max_ctxs;
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 TranslationBlock *region_alloc_tb(TCGContext *s, bool full, bool tu_link);
 #ifdef CONFIG_LATX_TU
 typedef struct TranslationUnitPages TranslationUnitPages;
@@ -55,7 +55,7 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_cpus);
 bool tcg_region_alloc(TCGContext *s);
 void tcg_region_initial_alloc(TCGContext *s);
 void tcg_region_prologue_set(TCGContext *s);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 uint64_t tcg_region_get_offset(const TCGContext *s);
 void tcg_region_rewind_current(TCGContext *s);
 

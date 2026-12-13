@@ -1038,10 +1038,10 @@ static void tcg_out_exit_tb(TCGContext *s, uintptr_t a0)
 {
     /* Reuse the zeroing that exists for goto_ptr.  */
     if (a0 == 0) {
-#ifdef CONFIG_LATS_AARCH64
-        tcg_out_call_int(s, tcg_code_gen_epilogue, true);
-#else
+#ifdef CONFIG_LATS_X86_64
         tcg_out_call_int(s, tcg_code_gen_epilogue[s->mtcc_id], true);
+#else
+        tcg_out_call_int(s, tcg_code_gen_epilogue, true);
 #endif
     } else {
         tcg_out_movi(s, TCG_TYPE_PTR, TCG_REG_A0, a0);
@@ -1671,7 +1671,7 @@ static const int tcg_target_callee_save_regs[] = {
 /* We're expecting to be able to use an immediate for frame allocation.  */
 QEMU_BUILD_BUG_ON(FRAME_SIZE > 0x7ff);
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "target/i386/latx/include/latx-sys-static-codes-func.h"
 
 static void tcg_target_2_lat_prologue(TCGContext *s)
@@ -1707,10 +1707,10 @@ static void tcg_target_qemu_prologue(TCGContext *s)
     tcg_out_opc_jirl(s, TCG_REG_ZERO, tcg_target_call_iarg_regs[1], 0);
 
     /* Return path for goto_ptr. Set return value to 0 */
-#ifdef CONFIG_LATS_AARCH64
-    tcg_code_gen_epilogue = tcg_splitwx_to_rx(s->code_ptr);
-#else
+#ifdef CONFIG_LATS_X86_64
     tcg_code_gen_epilogue[s->mtcc_id] = tcg_splitwx_to_rx(s->code_ptr);
+#else
+    tcg_code_gen_epilogue = tcg_splitwx_to_rx(s->code_ptr);
 #endif
     tcg_out_mov(s, TCG_TYPE_REG, TCG_REG_A0, TCG_REG_ZERO);
 
@@ -1803,7 +1803,7 @@ void tcg_register_jit(const void *buf, size_t buf_size)
 {
     tcg_register_jit_int(buf, buf_size, &debug_frame, sizeof(debug_frame));
 }
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 /* offset has been shifted to the right by two digits. */
 void latxs_aot_ir2_jmp_far(uint32_t *pinsn, int offset, int link)

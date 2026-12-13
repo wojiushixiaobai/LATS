@@ -35,12 +35,7 @@ typedef ram_addr_t tb_page_addr_t;
  */
 struct tb_tc {
     const void *ptr;    /* pointer to the translated code */
-#ifdef CONFIG_LATS_AARCH64
-    size_t size;
-};
-
-struct TranslationBlock {
-#else
+#ifdef CONFIG_LATS_X86_64
 #if defined(CONFIG_LATX_TCG_MODE) || defined(CONFIG_TCG_REGION_TREE_ENABLE)
     size_t size;
 #endif
@@ -265,6 +260,11 @@ typedef struct TBNextData {
 
 struct TranslationBlock {
     /* ------ The first cacheline ------ */
+#else
+    size_t size;
+};
+
+struct TranslationBlock {
 #endif
     /*
      * Guest PC corresponding to this block.  This must be the true
@@ -280,7 +280,7 @@ struct TranslationBlock {
      * deposited into the "current" PC.
      */
     vaddr pc;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     struct tb_tc tc;
     unsigned long hva;
 
@@ -296,7 +296,20 @@ struct TranslationBlock {
      * s390x: instruction data for EXECUTE,
      * sparc: the next pc of the instruction queue (for delay slots).
      */
-#ifdef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
+#if defined(CONFIG_LATX_TCG_MODE)
+    uint64_t cs_base;
+#else
+    uint32_t cs_base;
+#endif
+    uint32_t ir2_num;
+    int preorder_tb_offset;
+    int inst_ptr_offset;
+#ifndef CONFIG_LATX_TU
+    uint32_t ras_tp_cold_offset;
+#endif
+    int label_pos_nocheck; /* entry without interrupt check */
+#else
     uint64_t cs_base;
 
     uint32_t flags; /* flags defining in which context the code was generated */
@@ -321,24 +334,18 @@ struct TranslationBlock {
      * Above fields used for comparing
      */
 
-#else
-#if defined(CONFIG_LATX_TCG_MODE)
-    uint64_t cs_base;
-#else
-    uint32_t cs_base;
-#endif
-    uint32_t ir2_num;
-    int preorder_tb_offset;
-    int inst_ptr_offset;
-#ifndef CONFIG_LATX_TU
-    uint32_t ras_tp_cold_offset;
-#endif
-    int label_pos_nocheck; /* entry without interrupt check */
 #endif
     /* size of target code for this block (1 <= size <= TARGET_PAGE_SIZE) */
     uint16_t size;
     uint16_t icount;
-#ifdef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
+    tb_page_addr_t page_addr[2];
+
+    /* ------ The second cacheline ------ */
+    uint32_t misc_flags;
+    /* jmp_lock placed here to fill a 4-byte hole. Its documentation is below */
+    QemuSpin jmp_lock;
+#else
 
     struct tb_tc tc;
 
@@ -372,13 +379,6 @@ struct TranslationBlock {
     uint16_t jmp_insn_offset[2];  /* offset of direct jump insn */
     uintptr_t jmp_target_addr[2]; /* target address */
 
-#else
-    tb_page_addr_t page_addr[2];
-
-    /* ------ The second cacheline ------ */
-    uint32_t misc_flags;
-    /* jmp_lock placed here to fill a 4-byte hole. Its documentation is below */
-    QemuSpin jmp_lock;
 #endif
     /*
      * Each TB has a NULL-terminated list (jmp_list_head) of incoming jumps.
@@ -400,13 +400,7 @@ struct TranslationBlock {
     uintptr_t jmp_list_head;
     uintptr_t jmp_list_next[2];
     uintptr_t jmp_dest[2];
-#ifdef CONFIG_LATS_AARCH64
-};
-
-/* The alignment given to TranslationBlock during allocation. */
-#define CODE_GEN_ALIGN  16
-
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_TU
     struct separated_data *s_data;
     /* Software RAS link state is required for every regular TB. */
@@ -641,6 +635,12 @@ typedef struct TBMini {
 
 /* The alignment given to TranslationBlock during allocation. */
 #define CODE_GEN_ALIGN  32
+
+#else
+};
+
+/* The alignment given to TranslationBlock during allocation. */
+#define CODE_GEN_ALIGN  16
 
 #endif
 #endif /* EXEC_TRANSLATION_BLOCK_H */
