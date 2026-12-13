@@ -250,6 +250,37 @@ shifted:
 	bics	x17, x16, x14, lsr #63
 	add	x18, x17, #18
 	b.eq	failed
+	/* Force different WSP and SP results for the same immediate. */
+	mov	x19, sp
+	mov	x20, #0x100000000
+	movk	x20, #4095
+	mov	sp, x20
+	b	imm_sp
+imm_sp:
+	cmp	wsp, #4095
+	b.ne	failed
+	cmp	sp, #4095
+	b.ls	failed
+	mov	sp, x19
+	mov	x21, #0xfff000
+	mov	x22, #0x80000000
+	b	imm_shift
+imm_shift:
+	cmp	x21, #4095, lsl #12
+	b.ne	failed
+	cmp	w22, #1, lsl #12
+	b.ge	failed
+	cmp	x22, #0
+	b.gt	imm_write
+	b	failed
+imm_write:
+	mov	x22, #2
+	/* SUBS writes the compared operand, so use its flags. */
+	subs	x22, x22, #1
+	b.ls	failed
+	cmp	x21, #4095
+	mov	x21, #0
+	b.ls	failed
 	mov	x0, #4
 	adr	x1, message
 	hlt	#0xf000

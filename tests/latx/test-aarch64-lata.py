@@ -57,13 +57,16 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     if ops != expected:
         sys.exit(f"{lbt=} {thread=} {ops=} {expected=}")
 
-    # Only adjacent register CMP can branch directly on its two inputs.
+    # Only adjacent CMP can branch directly on its two inputs.
     if not thread:
         direct = set(re.findall(r"^ brcond_i64 x0,x1,(\w+),", trace, re.M))
         expected = {"eq", "ne", "geu", "ltu", "gtu", "leu",
                     "ge", "lt", "gt", "le"} if cmpbr and not step else set()
         if direct != expected:
             sys.exit(f"{cmpbr=} {step=} {direct=} {expected=}")
+        for op in ("sp,$0xfff,leu", "x21,$0xfff000,ne", "x22,$0x0,gt"):
+            if (f" brcond_i64 {op}," in trace) != (cmpbr and not step):
+                sys.exit(f"{cmpbr=} {step=} unexpected lowering for {op}")
 
     # Check dependent writes and both versions of the patched block.
     ops = re.findall(r"^ lata_addi (\S+)", trace, re.MULTILINE)

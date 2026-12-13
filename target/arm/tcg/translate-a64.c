@@ -1496,15 +1496,17 @@ static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
 
     if (s->cmp_branch_insn == s->base.num_insns &&
         cmp_cond[cond] != TCG_COND_NEVER) {
-        TCGv_i64 lhs = s->cmp_lhs;
-        TCGv_i64 rhs = s->cmp_rhs;
+        if (s->cmp_sf) {
+            tcg_gen_brcond_i64(cmp_cond[cond], s->cmp_lhs, s->cmp_rhs, label);
+        } else {
+            TCGv_i32 lhs = tcg_temp_new_i32();
+            TCGv_i32 rhs = tcg_temp_new_i32();
 
-        /* read_cpu_reg already zero-extends W operands. */
-        if (!s->cmp_sf && cond >= 10) {
-            tcg_gen_ext32s_i64(lhs, lhs);
-            tcg_gen_ext32s_i64(rhs, rhs);
+            /* Never modify a global SP or constant operand in place. */
+            tcg_gen_extrl_i64_i32(lhs, s->cmp_lhs);
+            tcg_gen_extrl_i64_i32(rhs, s->cmp_rhs);
+            tcg_gen_brcond_i32(cmp_cond[cond], lhs, rhs, label);
         }
-        tcg_gen_brcond_i64(cmp_cond[cond], lhs, rhs, label);
         return;
     }
 #endif
@@ -4010,6 +4012,18 @@ TRANS_FEAT(STZ2G, aa64_mte_insn_reg, do_STG, a, true, true)
 typedef void ArithTwoOp(TCGv_i64, TCGv_i64, TCGv_i64);
 
 #ifdef TCG_TARGET_HAS_lata_ir2
+/* CMP has no register writeback. Keep its normal NZCV on both exits. */
+static void record_cmp(DisasContext *s, bool sf, TCGv_i64 lhs, TCGv_i64 rhs)
+{
+    if (cmp_branch_enabled && !s->ss_active && !s->base.singlestep_enabled &&
+        !s->btype) {
+        s->cmp_branch_insn = s->base.num_insns + 1;
+        s->cmp_lhs = lhs;
+        s->cmp_rhs = rhs;
+        s->cmp_sf = sf;
+    }
+}
+
 static bool lata_candidate(DisasContext *s)
 {
     return lata_enabled && s->lata_count == s->base.num_insns - 1 &&
@@ -4039,6 +4053,9 @@ static bool gen_rri(DisasContext *s, arg_rri_sf *a,
 
     fn(tcg_rd, tcg_rn, tcg_imm);
 #ifdef TCG_TARGET_HAS_lata_ir2
+    if (a->rd == 31 && (fn == gen_sub32_CC || fn == gen_sub64_CC)) {
+        record_cmp(s, a->sf, tcg_rn, tcg_imm);
+    }
     /* Keep the original IR until the terminating branch confirms the TB. */
     if (lata_candidate(s) && rd_sp && a->rn != 31 && a->rd != 31) {
         TCGOp *op = tcg_last_op();
@@ -4698,13 +4715,8 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
     tcg_result = tcg_temp_new_i64();
 
 #ifdef TCG_TARGET_HAS_lata_ir2
-    /* CMP has no register writeback. Keep its normal NZCV on both exits. */
-    if (cmp_branch_enabled && setflags && sub_op && rd == 31 && !imm6 &&
-        !s->ss_active && !s->base.singlestep_enabled && !s->btype) {
-        s->cmp_branch_insn = s->base.num_insns + 1;
-        s->cmp_lhs = tcg_rn;
-        s->cmp_rhs = tcg_rm;
-        s->cmp_sf = sf;
+    if (setflags && sub_op && rd == 31 && !imm6) {
+        record_cmp(s, sf, tcg_rn, tcg_rm);
     }
     use_lbt = setflags && !imm6 && lbt_nzcv_bits >= (sf ? 64 : 32);
     if (use_lbt) {

@@ -146,8 +146,10 @@ LBT_ARM，X 还需要 LBT_X86。能力不足时对应宽度继续使用原 TCG�
 ## 相邻 CMP 和条件分支
 
 LoongArch64 宿主可独立设置 `LATS_AARCH64_CMPBR=1`。同一 TB 内零移位
-寄存器 CMP 紧接 B.cond 时，EQ/NE、CS/CC、HI/LS、GE/LT、GT/LE 直接比较
-原操作数。W 的有符号条件先符号扩展。CMP 仍提交 NZCV，两个分支出口
+寄存器 CMP 或立即数 CMP 紧接 B.cond 时，EQ/NE、CS/CC、HI/LS、GE/LT、
+GT/LE 直接比较原操作数。立即数支持 12 位原值和左移 12 位，寄存器编号
+31 在立即数形式中表示 SP/WSP。W 使用 32 位比较，不修改原操作数。
+CMP 仍提交 NZCV，两个分支出口
 沿用原路径。MI/PL、VS/VC、调试单步、跨 TB 或有间隔指令时保持原行为。
 默认关闭，可与 LBT 标志计算和 LATA 整数块选择组合使用。
 
