@@ -555,6 +555,31 @@ carry_chain:
 	svc	#42
 	adc	x5, xzr, xzr
 	cbz	x5, failed
+	mov	w6, #-1
+	mov	x7, #0x7fffffffffffffff
+	mov	w8, #0x7fffffff
+	cmp	x5, x5
+	b	zero_branch
+zero_branch:
+	add	x9, x6, #1
+	cbz	w9, 1f
+	b	failed
+1:
+	sub	x9, x9, #1
+	cbnz	x9, 2f
+	b	failed
+2:
+	add	w10, w8, #1
+	tbz	w10, #31, failed
+	add	x11, x7, #1
+	tbnz	x11, #63, 3f
+	b	failed
+3:
+	add	x12, x7, #2
+	nop
+	add	x13, x12, #3
+	cbz	x13, failed
+	b.ne	failed
 	b	checked
 
 .data

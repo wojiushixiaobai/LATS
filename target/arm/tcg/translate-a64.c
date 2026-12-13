@@ -1452,6 +1452,7 @@ static bool trans_CBZ(DisasContext *s, arg_cbz *a)
     DisasLabel match;
     TCGv_i64 tcg_cmp;
 
+    lata_commit_block(s);
     tcg_cmp = read_cpu_reg(s, a->rt, a->sf);
     reset_btype(s);
 
@@ -1469,6 +1470,7 @@ static bool trans_TBZ(DisasContext *s, arg_tbz *a)
     DisasLabel match;
     TCGv_i64 tcg_cmp;
 
+    lata_commit_block(s);
     tcg_cmp = tcg_temp_new_i64();
     tcg_gen_andi_i64(tcg_cmp, cpu_reg(s, a->rt), 1ULL << a->bitpos);
 
