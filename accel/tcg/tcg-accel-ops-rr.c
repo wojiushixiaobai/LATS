@@ -36,7 +36,7 @@
 #include "tcg-accel-ops.h"
 #include "tcg-accel-ops-rr.h"
 #include "tcg-accel-ops-icount.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 #include "latx/include/latx-sigfpe-sys.h"
 #include "latx/include/latx-ras.h"
@@ -118,10 +118,10 @@ static void rr_wait_io_event(void)
 
     while (all_cpu_threads_idle()) {
         rr_stop_kick_timer();
-#ifdef CONFIG_LATS_AARCH64
-        qemu_cond_wait_iothread(first_cpu->halt_cond);
-#else
+#ifdef CONFIG_LATS_X86_64
         qemu_cond_wait_2_iothread(first_cpu->halt_cond);
+#else
+        qemu_cond_wait_iothread(first_cpu->halt_cond);
 #endif
     }
 
@@ -180,7 +180,7 @@ static int rr_cpu_count(void)
     return cpu_count;
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "target/i386/latx/include/latx-sys-env-init-func.h"
 
 #endif
@@ -211,18 +211,18 @@ static void *rr_cpu_thread_fn(void *arg)
     cpu_thread_signal_created(cpu);
     qemu_guest_random_seed_thread_part2(cpu->random_seed);
 
-#ifdef CONFIG_LATS_AARCH64
-    /* wait for initial kick-off after machine start */
-    while (first_cpu->stopped) {
-        qemu_cond_wait_iothread(first_cpu->halt_cond);
-
-#else
+#ifdef CONFIG_LATS_X86_64
     latxs_init_rr_thread_sigfpe(cpu);
     /*latxs_init_rr_thread_sigsegv(cpu);*/
 
     /* wait for initial kick-off after machine start */
     while (first_cpu->stopped) {
         qemu_cond_wait_2_iothread(first_cpu->halt_cond);
+
+#else
+    /* wait for initial kick-off after machine start */
+    while (first_cpu->stopped) {
+        qemu_cond_wait_iothread(first_cpu->halt_cond);
 
 #endif
         /* process any pending work */
@@ -238,7 +238,7 @@ static void *rr_cpu_thread_fn(void *arg)
 
     /* process any pending work */
     cpu->exit_request = 1;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
     if (qemu_tcg_mode_2_lat()) {
         latx_lsenv_init(cpu->env_ptr);
@@ -276,7 +276,7 @@ static void *rr_cpu_thread_fn(void *arg)
         }
 
         while (cpu && cpu_work_list_empty(cpu) && !cpu->exit_request) {
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
             if (qemu_tcg_mode_2_lat()) {
                 latxs_lsenv_switch(cpu->env_ptr);
             }

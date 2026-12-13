@@ -40,7 +40,7 @@
 #include "tcg-accel-ops-mttcg.h"
 #include "tcg-accel-ops-rr.h"
 #include "tcg-accel-ops-icount.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "latx-sigrt-sys.h"
 
 #endif
@@ -75,7 +75,7 @@ int tcg_cpus_exec(CPUState *cpu)
     int ret;
     assert(tcg_enabled());
     cpu_exec_start(cpu);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     offline_cpu = cpu;
 #endif
     ret = cpu_exec(cpu);
@@ -97,10 +97,10 @@ void tcg_handle_interrupt(CPUState *cpu, int mask)
     if (!qemu_cpu_is_self(cpu)) {
         qemu_cpu_kick(cpu);
     } else {
-#ifdef CONFIG_LATS_AARCH64
-        qatomic_set(&cpu_neg(cpu)->icount_decr.u16.high, -1);
-#else
+#ifdef CONFIG_LATS_X86_64
         lats_request_tb_exit(cpu);
+#else
+        qatomic_set(&cpu_neg(cpu)->icount_decr.u16.high, -1);
 #endif
     }
 }

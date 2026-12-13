@@ -30,7 +30,7 @@
 #include "qemu/main-loop.h"
 #include "qemu/notify.h"
 #include "qemu/guest-random.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "qemu/cutils.h"
 #endif
 #include "exec/exec-all.h"
@@ -39,7 +39,7 @@
 #include "tcg-accel-ops.h"
 #include "tcg-accel-ops-mttcg.h"
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "latx-sys-env-init-func.h"
 #include "latx-sigfpe-sys.h"
 #include "latx-ras.h"
@@ -53,7 +53,7 @@ typedef struct MttcgForceRcuNotifier {
     Notifier notifier;
     CPUState *cpu;
 } MttcgForceRcuNotifier;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 typedef struct HamtHostCPU {
     int id;
@@ -205,14 +205,14 @@ static void mttcg_force_rcu(Notifier *notify, void *data)
  * current CPUState for a given thread.
  */
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "latx/include/latx-native-asm.h"
 #endif
 static void *mttcg_cpu_thread_fn(void *arg)
 {
     MttcgForceRcuNotifier force_rcu;
     CPUState *cpu = arg;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
     if (hamt_do_taskset()) {
         pthread_t tid = pthread_self();
@@ -259,7 +259,7 @@ static void *mttcg_cpu_thread_fn(void *arg)
 
     /* process any pending work */
     cpu->exit_request = 1;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     if (qemu_tcg_mode_2_lat()) {
         latx_lsenv_init(cpu->env_ptr);
         latxs_init_rr_thread_sigfpe(cpu);
@@ -275,7 +275,7 @@ static void *mttcg_cpu_thread_fn(void *arg)
             int r;
             qemu_mutex_unlock_iothread();
             r = tcg_cpus_exec(cpu);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_OPT_NOFP
             if (qemu_tcg_mode_2_lat()) {
                 __nofp_sync_fpr_to_env(cpu, 0);

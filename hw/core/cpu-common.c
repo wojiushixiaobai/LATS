@@ -34,7 +34,7 @@
 #include "hw/qdev-properties.h"
 #include "trace.h"
 #include "qemu/plugin.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "target/i386/latx/include/latx-sigrt-sys.h"
 
 #endif
@@ -89,10 +89,10 @@ void cpu_exit(CPUState *cpu)
     qatomic_set(&cpu->exit_request, 1);
     /* Ensure cpu_exec will see the exit request after TCG has exited.  */
     smp_wmb();
-#ifdef CONFIG_LATS_AARCH64
-    qatomic_set(&cpu->icount_decr_ptr->u16.high, -1);
-#else
+#ifdef CONFIG_LATS_X86_64
     lats_request_tb_exit(cpu);
+#else
+    qatomic_set(&cpu->icount_decr_ptr->u16.high, -1);
 #endif
 }
 

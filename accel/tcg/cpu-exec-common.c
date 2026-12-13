@@ -20,13 +20,13 @@
 #include "qemu/osdep.h"
 #include "sysemu/cpus.h"
 #include "sysemu/tcg.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "sysemu/cpu-timers.h"
 #endif
 #include "exec/exec-all.h"
 #include "qemu/plugin.h"
 #include "internal.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 #include "hamt-internal.h"
 #include "latx/include/latx-config.h"
@@ -46,10 +46,7 @@ void cpu_loop_exit(CPUState *cpu)
 {
     /* Undo the setting in cpu_tb_exec.  */
     cpu->can_do_io = 1;
-#ifdef CONFIG_LATS_AARCH64
-    /* Undo any setting in generated code.  */
-    qemu_plugin_disable_mem_helpers(cpu);
-#else
+#ifdef CONFIG_LATS_X86_64
 #if !defined(CONFIG_USER_ONLY)
     if (icount_enabled() && qemu_rrtrace_enabled()) {
         rrtrace_tb_after_excep(cpu);
@@ -72,6 +69,9 @@ void cpu_loop_exit(CPUState *cpu)
         env->in_hamt_exception = false;
     }
 #endif
+#else
+    /* Undo any setting in generated code.  */
+    qemu_plugin_disable_mem_helpers(cpu);
 #endif
     siglongjmp(cpu->jmp_env, 1);
 }
@@ -79,9 +79,7 @@ void cpu_loop_exit(CPUState *cpu)
 void cpu_loop_exit_restore(CPUState *cpu, uintptr_t pc)
 {
     if (pc) {
-#ifdef CONFIG_LATS_AARCH64
-        cpu_restore_state(cpu, pc);
-#else
+#ifdef CONFIG_LATS_X86_64
 #if defined(CONFIG_LATX_TCG_MODE) || !defined(CONFIG_SOFTMMU)
         cpu_restore_state(cpu, pc);
 #else
@@ -91,6 +89,8 @@ void cpu_loop_exit_restore(CPUState *cpu, uintptr_t pc)
             cpu_loop_exit_recover_ptn_eflag(cpu, pc);
         }
 #endif
+#else
+        cpu_restore_state(cpu, pc);
 #endif
     }
     cpu_loop_exit(cpu);
@@ -98,7 +98,7 @@ void cpu_loop_exit_restore(CPUState *cpu, uintptr_t pc)
 
 void cpu_loop_exit_atomic(CPUState *cpu, uintptr_t pc)
 {
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #if defined(TARGET_I386) && defined(CONFIG_SOFTMMU)
     if (cpu->env_ptr->aot_native_atomic.descriptor) {
         /*

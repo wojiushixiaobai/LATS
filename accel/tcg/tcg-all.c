@@ -37,7 +37,7 @@
 #include "qemu/units.h"
 #if !defined(CONFIG_USER_ONLY)
 #include "hw/boards.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "target/i386/latx/include/latx-options.h"
 #endif
 #endif
@@ -50,7 +50,7 @@ struct TCGState {
     bool one_insn_per_tb;
     int splitwx_enabled;
     unsigned long tb_size;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     int tcg_exec_mode;
     bool mtcc_enabled;
     int tcg_flush_mode;
@@ -98,15 +98,7 @@ static void tcg_accel_instance_init(Object *obj)
     TCGState *s = TCG_STATE(obj);
 
     s->mttcg_enabled = default_mttcg_enabled();
-#ifdef CONFIG_LATS_AARCH64
-
-    /* If debugging enabled, default "auto on", otherwise off. */
-#if defined(CONFIG_DEBUG_TCG) && !defined(CONFIG_USER_ONLY)
-    s->splitwx_enabled = -1;
-#else
-    s->splitwx_enabled = 0;
-#endif
-#else
+#ifdef CONFIG_LATS_X86_64
 #if !defined(CONFIG_LATX_RR)
     s->mttcg_enabled = true;
 #endif
@@ -132,24 +124,28 @@ static void tcg_accel_instance_init(Object *obj)
     s->fast_mmu_enabled = 0;
 
     s->cc_n_regions = 0;
+#else
+
+    /* If debugging enabled, default "auto on", otherwise off. */
+#if defined(CONFIG_DEBUG_TCG) && !defined(CONFIG_USER_ONLY)
+    s->splitwx_enabled = -1;
+#else
+    s->splitwx_enabled = 0;
+#endif
 #endif
 }
 
 bool mttcg_enabled;
-#ifdef CONFIG_LATS_AARCH64
 bool one_insn_per_tb;
-
-#else
+#ifdef CONFIG_LATS_X86_64
 bool mtcc_enabled;
 bool fast_mmu_enabled;
-bool one_insn_per_tb;
 bool tcg_exec_mode_1_tcg;
 bool tcg_exec_mode_2_lat;
 bool tcg_exec_mode_3_mix;
 bool tcg_flush_mode_1_full;
 bool tcg_flush_mode_2_fifo;
 int tcg_cc_n_regions;
-
 #endif
 static int tcg_init_machine(MachineState *ms)
 {
@@ -162,7 +158,7 @@ static int tcg_init_machine(MachineState *ms)
 
     tcg_allowed = true;
     mttcg_enabled = s->mttcg_enabled;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #if !defined(CONFIG_LATX_RR)
     mttcg_enabled = true;
 #endif
@@ -225,9 +221,7 @@ static int tcg_init_machine(MachineState *ms)
      * There's no guest base to take into account, so go ahead and
      * initialize the prologue now.
      */
-#ifdef CONFIG_LATS_AARCH64
-    tcg_prologue_init(tcg_ctx);
-#else
+#ifdef CONFIG_LATS_X86_64
     if (qemu_tcg_mtcc_enabled()) {
         for (int i = 0; i < MTCC_NR; ++i) {
 #ifdef CONFIG_LATX_PRINT
@@ -239,11 +233,13 @@ static int tcg_init_machine(MachineState *ms)
     } else {
         tcg_prologue_init(tcg_ctx);
     }
+#else
+    tcg_prologue_init(tcg_ctx);
 #endif
 #endif
 
     return 0;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 }
 
 static char *tcg_get_mode(Object *obj, Error **errp)
@@ -361,7 +357,7 @@ static void tcg_set_tb_size(Object *obj, Visitor *v,
     s->tb_size = value;
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 static void tcg_get_ccn(Object *obj, Visitor *v,
                         const char *name, void *opaque,
                         Error **errp)
@@ -467,7 +463,7 @@ static void tcg_accel_class_init(ObjectClass *oc, void *data)
                                   tcg_get_thread,
                                   tcg_set_thread);
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     object_class_property_add_str(oc, "mode",
                                   tcg_get_mode,
                                   tcg_set_mode);
@@ -492,7 +488,7 @@ static void tcg_accel_class_init(ObjectClass *oc, void *data)
         NULL, NULL);
     object_class_property_set_description(oc, "tb-size",
         "TCG translation block cache size");
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
     object_class_property_add(oc, "ccn", "int",
         tcg_get_ccn, tcg_set_ccn, NULL, NULL);
