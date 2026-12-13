@@ -357,11 +357,13 @@ host_memory_backend_memory_prepare(HostMemoryBackend *backend, Error **errp)
         ptr = memory_region_get_ram_ptr(&backend->mr);
         sz = memory_region_size(&backend->mr);
         backend->alloc_size = sz;
+#ifndef CONFIG_LATS_AARCH64
         if (backend->latx_role == LATX_BACKEND_GUEST_RAM &&
             sz > latx_memory_backend_size) {
             latx_memory_backend_size = sz;
             hamt_realloc_ptwdata(sz);
         }
+#endif
 
 #if defined(CONFIG_LATX_PRINT)
         printf("%s ptr  %p\n",  __func__, ptr);

@@ -79,6 +79,7 @@
 #ifdef CONFIG_LIBDAXCTL
 #include <daxctl/libdaxctl.h>
 #endif
+#ifndef CONFIG_LATS_AARCH64
 
 #include "hamt-options.h"
 #include "hamt-ptw.h"
@@ -86,6 +87,7 @@
 #include "latx-hack.h"
 #include "target/i386/latx/include/latx-options.h"
 
+#endif
 //#define DEBUG_SUBPAGE
 
 /* ram_list is read under rcu_read_lock()/rcu_read_unlock().  Writes
@@ -900,18 +902,21 @@ void tlb_reset_dirty_range_all(ram_addr_t start, ram_addr_t length)
     assert(block == qemu_get_ram_block(end - 1));
     (void)end;
     start1 = (uintptr_t)ramblock_ptr(block, start - block->offset);
+#ifndef CONFIG_LATS_AARCH64
     /* CPU removal must wait for this walk before destroying banked TLBs. */
     if (option_pcid_cache) {
         qemu_mutex_lock_1(&qemu_cpu_list_lock);
     }
+#endif
     CPU_FOREACH(cpu) {
         tlb_reset_dirty(cpu, start1, length);
     }
+#ifndef CONFIG_LATS_AARCH64
     if (option_pcid_cache) {
         qemu_mutex_unlock_1(&qemu_cpu_list_lock);
     }
+#endif
 }
-
 
 /* Note: start and end must be within the same ram block.  */
 bool cpu_physical_memory_test_and_clear_dirty(ram_addr_t start,
@@ -957,8 +962,10 @@ bool cpu_physical_memory_test_and_clear_dirty(ram_addr_t start,
 
     if (dirty && tcg_enabled()) {
         tlb_reset_dirty_range_all(start, length);
+#ifndef CONFIG_LATS_AARCH64
 #ifndef CONFIG_LATX_HACK_MEM
         hamt_protect_code(0, 1);
+#endif
 #endif
     }
 
@@ -977,7 +984,9 @@ DirtyBitmapSnapshot *cpu_physical_memory_snapshot_and_clear_dirty
     unsigned long page, end, dest;
 
     snap = g_malloc0(sizeof(*snap) +
+#ifndef CONFIG_LATS_AARCH64
                      ((last - first) >> TARGET_PAGE_BITS) + 1 +
+#endif
                      ((last - first) >> (TARGET_PAGE_BITS + 3)));
     snap->start = first;
     snap->end   = last;
@@ -1009,6 +1018,7 @@ DirtyBitmapSnapshot *cpu_physical_memory_snapshot_and_clear_dirty
 
     if (tcg_enabled()) {
         tlb_reset_dirty_range_all(start, length);
+#ifndef CONFIG_LATS_AARCH64
 #ifdef CONFIG_LATX_HACK_MEM
         if (client == DIRTY_MEMORY_VGA && !hamt_no_vga_dirty()) {
             uint64_t base = mr->addr + offset;
@@ -1024,6 +1034,7 @@ DirtyBitmapSnapshot *cpu_physical_memory_snapshot_and_clear_dirty
             hamt_ptwdata_vga_protect(first_page << TARGET_PAGE_BITS,
                     snap->hamt_vga_pages << TARGET_PAGE_BITS);
         }
+#endif
 #endif
     }
 
