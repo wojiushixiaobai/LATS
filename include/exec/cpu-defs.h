@@ -58,11 +58,11 @@
  * Fix the number of mmu modes to 16, which is also the maximum
  * supported by the softmmu tlb api.
  */
-#ifdef CONFIG_LATS_AARCH64
-#define NB_MMU_MODES 16
+#ifdef CONFIG_LATS_X86_64
+#define NB_MMU_MODES 8
 
 #else
-#define NB_MMU_MODES 8
+#define NB_MMU_MODES 16
 
 #endif
 #if defined(CONFIG_SOFTMMU) && defined(CONFIG_TCG)
@@ -218,7 +218,7 @@ typedef struct CPUTLB { } CPUTLB;
 
 #endif /* CONFIG_SOFTMMU && CONFIG_TCG */
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #if defined(CONFIG_SOFTMMU)
 #include "tcg/fast-itlb.h"
 #endif
@@ -229,7 +229,7 @@ typedef struct CPUTLB { } CPUTLB;
  * before CPUArchState, as a field named "neg".
  */
 typedef struct CPUNegativeOffsetState {
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #if defined(CONFIG_SOFTMMU)
     fast_itlb_table_t itlb_knosmap;
     fast_itlb_table_t itlb_user;

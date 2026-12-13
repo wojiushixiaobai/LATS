@@ -43,8 +43,9 @@
 #endif
 #include "tcg/tcg-ldst.h"
 #include "tcg/oversized-guest.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "tcg/fast-itlb.h"
+#include "tcg/helper-tcg.h"
 
 #include "hamt-options.h"
 #include "hamt-ptw.h"
@@ -138,27 +139,27 @@ static void tlb_window_reset(CPUTLBDesc *desc, int64_t ns,
 static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page_addr)
 {
     CPUJumpCache *jc = cpu->tb_jmp_cache;
-#ifdef CONFIG_LATS_AARCH64
-    int i, i0;
-
-#else
+#ifdef CONFIG_LATS_X86_64
 
     if (option_soft_ras && !option_rastoptp) {
         latxs_flush_soft_ras(cpu);
     }
+
+#else
+    int i, i0;
 
 #endif
     if (unlikely(!jc)) {
         return;
     }
 
-#ifdef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
+    tb_jmp_cache_flush_page(cpu, page_addr);
+#else
     i0 = tb_jmp_cache_hash_page(page_addr);
     for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
         qatomic_set(&jc->array[i0 + i].tb, NULL);
     }
-#else
-    tb_jmp_cache_flush_page(cpu, page_addr);
 #endif
 }
 
@@ -291,7 +292,7 @@ static void tlb_mmu_flush_locked(CPUArchState *env,
     desc->vindex = 0;
     memset(desc->vtable, -1, sizeof(desc->vtable));
 #endif
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     cpu_fast_itlb_flush_ptr(fast->itlb);
 #endif
 }
@@ -318,7 +319,7 @@ static void tlb_mmu_init(CPUArchState *env, int index,
     desc->n_used_entries = 0;
     fast->mask = (n_entries - 1) << CPU_TLB_ENTRY_BITS;
     fast->table = g_new(CPUTLBEntry, n_entries);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     fast->itlb = cpu_fast_itlb_base(env_cpu(env), index);
 #endif
     desc->fulltlb = g_new(CPUTLBEntryFull, n_entries);
@@ -342,7 +343,7 @@ static inline void tlb_n_used_entries_dec(CPUArchState *env, uintptr_t mmu_idx)
     env_tlb(env)->d[mmu_idx].n_used_entries--;
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 /*
  * Each context owns table backing storage. Only descriptor roots move through
  * the inline TLB, so generated memory and jump lookups keep their hot paths.
@@ -710,18 +711,18 @@ void tlb_flush_counts(size_t *pfull, size_t *ppart, size_t *pelide)
     *pelide = elide;
 }
 
-#ifdef CONFIG_LATS_AARCH64
-static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
-{
-    CPUArchState *env = cpu->env_ptr;
-    uint16_t asked = data.host_int;
-#else
+#ifdef CONFIG_LATS_X86_64
 static void tlb_flush_by_mmuidx_work(CPUState *cpu, uint16_t asked,
                                      bool flush_hamt)
 {
     /* Explicit mapping invalidation expires inactive software banks too. */
     if (option_rastoptp) latxs_flush_soft_ras(cpu);
     CPUArchState *env = cpu->env_ptr;
+#else
+static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+{
+    CPUArchState *env = cpu->env_ptr;
+    uint16_t asked = data.host_int;
 #endif
     uint16_t all_dirty, work, to_clean;
     int64_t now = get_clock_realtime();
@@ -731,7 +732,7 @@ static void tlb_flush_by_mmuidx_work(CPUState *cpu, uint16_t asked,
     tlb_debug("mmu_idx:0x%04" PRIx16 "\n", asked);
 
     qemu_spin_lock(&env_tlb(env)->c.lock);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     if (flush_hamt) {
         pcid_cache_expire_locked(cpu);
     }
@@ -751,10 +752,7 @@ static void tlb_flush_by_mmuidx_work(CPUState *cpu, uint16_t asked,
         tlb_flush_one_mmuidx_locked(env, mmu_idx, now);
     }
 
-#ifdef CONFIG_LATS_AARCH64
-    qemu_spin_unlock(&env_tlb(env)->c.lock);
-
-#else
+#ifdef CONFIG_LATS_X86_64
     /*
      * The HAMT refill handler can populate the fast instruction caches
      * without touching the generic software TLB's dirty bits.
@@ -772,6 +770,9 @@ static void tlb_flush_by_mmuidx_work(CPUState *cpu, uint16_t asked,
 #ifdef CONFIG_LATX_TU
     tu_generation_invalidate(cpu);
 #endif
+#else
+    qemu_spin_unlock(&env_tlb(env)->c.lock);
+
 #endif
     tcg_flush_jmp_cache(cpu);
 
@@ -789,7 +790,7 @@ static void tlb_flush_by_mmuidx_work(CPUState *cpu, uint16_t asked,
     }
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
 {
     tlb_flush_by_mmuidx_work(cpu, data.host_int, true);
@@ -825,7 +826,7 @@ void tlb_flush_by_mmuidx(CPUState *cpu, uint16_t idxmap)
 
 void tlb_flush(CPUState *cpu)
 {
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     if (hamt_enabled() && hamt_is_running()) {
         hamt_flush_tlb_all();
     }
@@ -941,11 +942,11 @@ static inline void tlb_flush_vtlb_page_locked(CPUArchState *env, int mmu_idx,
 }
 #endif
 
-#ifdef CONFIG_LATS_AARCH64
-static void tlb_flush_page_locked(CPUArchState *env, int midx, vaddr page)
-#else
+#ifdef CONFIG_LATS_X86_64
 /* Return true if the cached mapping extends beyond the requested page. */
 static bool tlb_flush_page_locked(CPUArchState *env, int midx, vaddr page)
+#else
+static void tlb_flush_page_locked(CPUArchState *env, int midx, vaddr page)
 #endif
 {
     vaddr lp_addr = env_tlb(env)->d[midx].large_page_addr;
@@ -957,14 +958,7 @@ static bool tlb_flush_page_locked(CPUArchState *env, int midx, vaddr page)
                   VADDR_PRIx "/%016" VADDR_PRIx ")\n",
                   midx, lp_addr, lp_mask);
         tlb_flush_one_mmuidx_locked(env, midx, get_clock_realtime());
-#ifdef CONFIG_LATS_AARCH64
-    } else {
-        if (tlb_flush_entry_locked(tlb_entry(env, midx, page), page)) {
-            tlb_n_used_entries_dec(env, midx);
-        }
-        tlb_flush_vtlb_page_locked(env, midx, page);
-    }
-#else
+#ifdef CONFIG_LATS_X86_64
         return true;
     }
     if (tlb_flush_entry_locked(tlb_entry(env, midx, page), page)) {
@@ -973,6 +967,13 @@ static bool tlb_flush_page_locked(CPUArchState *env, int midx, vaddr page)
     tlb_flush_vtlb_page_locked(env, midx, page);
     cpu_fast_itlb_flush_page(env_cpu(env), page & TARGET_PAGE_MASK, midx);
     return false;
+#else
+    } else {
+        if (tlb_flush_entry_locked(tlb_entry(env, midx, page), page)) {
+            tlb_n_used_entries_dec(env, midx);
+        }
+        tlb_flush_vtlb_page_locked(env, midx, page);
+    }
 #endif
 }
 
@@ -989,12 +990,12 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
                                              vaddr addr,
                                              uint16_t idxmap)
 {
-#ifdef CONFIG_LATS_AARCH64
-    CPUArchState *env = cpu->env_ptr;
-#else
+#ifdef CONFIG_LATS_X86_64
     if (option_rastoptp) latxs_flush_soft_ras(cpu);
     CPUArchState *env = cpu->env_ptr;
     bool large_page = false;
+#else
+    CPUArchState *env = cpu->env_ptr;
 #endif
     int mmu_idx;
 
@@ -1003,11 +1004,7 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
     tlb_debug("page addr: %016" VADDR_PRIx " mmu_map:0x%x\n", addr, idxmap);
 
     qemu_spin_lock(&env_tlb(env)->c.lock);
-#ifdef CONFIG_LATS_AARCH64
-    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
-        if ((idxmap >> mmu_idx) & 1) {
-            tlb_flush_page_locked(env, mmu_idx, addr);
-#else
+#ifdef CONFIG_LATS_X86_64
     pcid_cache_expire_locked(cpu);
     for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
         if ((idxmap >> mmu_idx) & 1) {
@@ -1019,12 +1016,16 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
             hamt_flush_tlb_all();
         } else {
             hamt_flush_tlb_page(addr);
+#else
+    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+        if ((idxmap >> mmu_idx) & 1) {
+            tlb_flush_page_locked(env, mmu_idx, addr);
 #endif
         }
     }
     qemu_spin_unlock(&env_tlb(env)->c.lock);
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_TU
     tu_generation_invalidate(cpu);
 #endif
@@ -1033,16 +1034,16 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
      * Discard jump cache entries for any tb which might potentially
      * overlap the flushed page, which includes the previous.
      */
-#ifdef CONFIG_LATS_AARCH64
-    tb_jmp_cache_clear_page(cpu, addr - TARGET_PAGE_SIZE);
-    tb_jmp_cache_clear_page(cpu, addr);
-#else
+#ifdef CONFIG_LATS_X86_64
     if (large_page || jmp_cache_needs_full_flush()) {
         tcg_flush_jmp_cache(cpu);
     } else {
         tb_jmp_cache_clear_page(cpu, addr - TARGET_PAGE_SIZE);
         tb_jmp_cache_clear_page(cpu, addr);
     }
+#else
+    tb_jmp_cache_clear_page(cpu, addr - TARGET_PAGE_SIZE);
+    tb_jmp_cache_clear_page(cpu, addr);
 #endif
 }
 
@@ -1269,7 +1270,7 @@ typedef struct {
 static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
                                               TLBFlushRangeData d)
 {
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     if (option_rastoptp) latxs_flush_soft_ras(cpu);
 #endif
     CPUArchState *env = cpu->env_ptr;
@@ -1281,7 +1282,7 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
               d.addr, d.bits, d.len, d.idxmap);
 
     qemu_spin_lock(&env_tlb(env)->c.lock);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     pcid_cache_expire_locked(cpu);
     if (option_pcid_asid && (env->cr[4] & CR4_PCIDE_MASK) &&
         hamt_is_running()) {
@@ -1295,7 +1296,7 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
     }
     qemu_spin_unlock(&env_tlb(env)->c.lock);
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_TU
     tu_generation_invalidate(cpu);
 #endif
@@ -1304,11 +1305,11 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
      * If the length is larger than the jump cache size, then it will take
      * longer to clear each entry individually than it will to clear it all.
      */
-#ifdef CONFIG_LATS_AARCH64
-    if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE)) {
-#else
+#ifdef CONFIG_LATS_X86_64
     if (jmp_cache_needs_full_flush() ||
         d.len >= (TARGET_PAGE_SIZE * latx_jmp_cache_size())) {
+#else
+    if (d.len >= (TARGET_PAGE_SIZE * TB_JMP_CACHE_SIZE)) {
 #endif
         tcg_flush_jmp_cache(cpu);
         return;
@@ -1475,7 +1476,7 @@ void tlb_flush_page_bits_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
                                               idxmap, bits);
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 extern void tlb_reset_dirty_range_all(ram_addr_t start, ram_addr_t length);
 
 bool tlb_code_page_is_protected(ram_addr_t ram_addr)
@@ -1493,11 +1494,7 @@ bool tlb_code_page_is_protected(ram_addr_t ram_addr)
    can be detected */
 void tlb_protect_code(ram_addr_t ram_addr)
 {
-#ifdef CONFIG_LATS_AARCH64
-    cpu_physical_memory_test_and_clear_dirty(ram_addr & TARGET_PAGE_MASK,
-                                             TARGET_PAGE_SIZE,
-                                             DIRTY_MEMORY_CODE);
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_HACK_MEM
     if (latx_hack_gpa_in_ram(ram_addr)) {
         if (!hamt_ptwdata_smc_page_is_protected(ram_addr)) {
@@ -1521,6 +1518,10 @@ void tlb_protect_code(ram_addr_t ram_addr)
                                              TARGET_PAGE_SIZE,
                                              DIRTY_MEMORY_CODE);
 #endif
+#else
+    cpu_physical_memory_test_and_clear_dirty(ram_addr & TARGET_PAGE_MASK,
+                                             TARGET_PAGE_SIZE,
+                                             DIRTY_MEMORY_CODE);
 #endif
 }
 
@@ -1528,9 +1529,7 @@ void tlb_protect_code(ram_addr_t ram_addr)
    tested for self modifying code */
 void tlb_unprotect_code(ram_addr_t ram_addr)
 {
-#ifdef CONFIG_LATS_AARCH64
-    cpu_physical_memory_set_dirty_flag(ram_addr, DIRTY_MEMORY_CODE);
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_HACK_MEM
     if (latx_hack_gpa_in_ram(ram_addr)) {
         hamt_ptwdata_smc_unprotect_page(ram_addr);
@@ -1540,6 +1539,8 @@ void tlb_unprotect_code(ram_addr_t ram_addr)
 #else
     cpu_physical_memory_set_dirty_flag(ram_addr, DIRTY_MEMORY_CODE);
 #endif
+#else
+    cpu_physical_memory_set_dirty_flag(ram_addr, DIRTY_MEMORY_CODE);
 #endif
 }
 
@@ -1593,36 +1594,7 @@ static inline void copy_tlb_helper_locked(CPUTLBEntry *d, const CPUTLBEntry *s)
     *d = *s;
 }
 
-#ifdef CONFIG_LATS_AARCH64
-/* This is a cross vCPU call (i.e. another vCPU resetting the flags of
- * the target vCPU).
- * We must take tlb_c.lock to avoid racing with another vCPU update. The only
- * thing actually updated is the target TLB entry ->addr_write flags.
- */
-void tlb_reset_dirty(CPUState *cpu, ram_addr_t start1, ram_addr_t length)
-{
-    CPUArchState *env;
-
-    int mmu_idx;
-
-    env = cpu->env_ptr;
-    qemu_spin_lock(&env_tlb(env)->c.lock);
-    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
-        unsigned int i;
-        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
-
-        for (i = 0; i < n; i++) {
-            tlb_reset_dirty_range_locked(&env_tlb(env)->f[mmu_idx].table[i],
-                                         start1, length);
-        }
-
-        for (i = 0; i < CPU_VTLB_SIZE; i++) {
-            tlb_reset_dirty_range_locked(&env_tlb(env)->d[mmu_idx].vtable[i],
-                                         start1, length);
-        }
-    }
-    qemu_spin_unlock(&env_tlb(env)->c.lock);
-#else
+#ifdef CONFIG_LATS_X86_64
 /* Called with tlb_c.lock held, for either the active or a saved MMU mode. */
 static inline void tlb_reset_dirty_desc_locked(CPUTLBDesc *desc,
                                                CPUTLBDescFast *fast,
@@ -1669,6 +1641,38 @@ void tlb_reset_dirty(CPUState *cpu, ram_addr_t start, ram_addr_t length)
         }
     }
     qemu_spin_unlock(&tlb->c.lock);
+#else
+/*
+ * This is a cross vCPU call (i.e. another vCPU resetting the flags of
+ * the target vCPU).
+ * We must take tlb_c.lock to avoid racing with another vCPU update. The only
+ * thing actually updated is the target TLB entry ->addr_write flags.
+ */
+void tlb_reset_dirty(CPUState *cpu, ram_addr_t start1, ram_addr_t length)
+{
+    CPUArchState *env;
+
+    int mmu_idx;
+
+    env = cpu->env_ptr;
+    qemu_spin_lock(&env_tlb(env)->c.lock);
+    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
+        unsigned int i;
+        unsigned int n = tlb_n_entries(&env_tlb(env)->f[mmu_idx]);
+
+        for (i = 0; i < n; i++) {
+            tlb_reset_dirty_range_locked(&env_tlb(env)->f[mmu_idx].table[i],
+                                         start1, length);
+        }
+
+#ifdef CONFIG_VICTIM_TLB
+        for (i = 0; i < CPU_VTLB_SIZE; i++) {
+            tlb_reset_dirty_range_locked(&env_tlb(env)->d[mmu_idx].vtable[i],
+                                         start1, length);
+        }
+#endif
+    }
+    qemu_spin_unlock(&env_tlb(env)->c.lock);
 #endif
 }
 
@@ -1747,7 +1751,7 @@ static inline void tlb_set_compare(CPUTLBEntryFull *full, CPUTLBEntry *ent,
     }
     ent->addr_idx[access_type] = address;
     full->slow_flags[access_type] = flags;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 }
 
 bool latx_fast_gpa_to_hva(CPUX86State *env,
@@ -1888,7 +1892,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
      */
     qemu_spin_lock(&tlb->c.lock);
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     /* Serialize with the first protection's TLB scan. HACK RAM keeps its
      * code-page state outside QEMU's dirty bitmap, including with hamt=0. */
 #ifdef CONFIG_LATX_HACK_MEM
@@ -1966,7 +1970,7 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     qemu_spin_unlock(&tlb->c.lock);
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_HACK_MEM
 static void tlb_set_page_full_fast(CPUState *cpu, int mmu_idx,
             vaddr addr, hwaddr paddr, MemTxAttrs attrs, int prot, uint64_t size)
@@ -2080,7 +2084,7 @@ void tlb_set_page_with_attrs(CPUState *cpu, vaddr addr,
                              hwaddr paddr, MemTxAttrs attrs, int prot,
                              int mmu_idx, uint64_t size)
 {
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_HACK_MEM
     if (latx_hack_gpa_in_ram(paddr) && hamt_ptwdata_get_page(paddr) != 1) {
         tlb_set_page_full_fast(cpu, mmu_idx, addr, paddr, attrs, prot, size);
@@ -2113,26 +2117,8 @@ void tlb_set_page(CPUState *cpu, vaddr addr,
  * caller's prior references to the TLB table (e.g. CPUTLBEntry pointers) must
  * be discarded and looked up again (e.g. via tlb_entry()).
  */
-#ifdef CONFIG_LATS_AARCH64
-static void tlb_fill(CPUState *cpu, vaddr addr, int size,
-                     MMUAccessType access_type, int mmu_idx, uintptr_t retaddr)
-{
-    bool ok;
-
-    /*
-     * This is not a probe, so only valid return is success; failure
-     * should result in exception + longjmp to the cpu loop.
-     */
-    ok = cpu->cc->tcg_ops->tlb_fill(cpu, addr, size,
-                                    access_type, mmu_idx, false, retaddr);
-    assert(ok);
-}
-
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_OPT
-extern bool x86_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
-                      MMUAccessType access_type, int mmu_idx,
-                      bool probe, uintptr_t retaddr);
 static inline void tlb_fill(CPUState *cpu, vaddr addr, int size,
                      MMUAccessType access_type, int mmu_idx, uintptr_t retaddr)
 {
@@ -2162,6 +2148,21 @@ static void tlb_fill(CPUState *cpu, vaddr addr, int size,
     assert(ok);
 }
 #endif
+
+#else
+static void tlb_fill(CPUState *cpu, vaddr addr, int size,
+                     MMUAccessType access_type, int mmu_idx, uintptr_t retaddr)
+{
+    bool ok;
+
+    /*
+     * This is not a probe, so only valid return is success; failure
+     * should result in exception + longjmp to the cpu loop.
+     */
+    ok = cpu->cc->tcg_ops->tlb_fill(cpu, addr, size,
+                                    access_type, mmu_idx, false, retaddr);
+    assert(ok);
+}
 
 #endif
 static inline void cpu_unaligned_access(CPUState *cpu, vaddr addr,
@@ -2204,7 +2205,7 @@ static void save_iotlb_data(CPUState *cs, MemoryRegionSection *section,
 #endif
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 /*
  * CONFIG_LATX_OPT_MMIO_LOCKLESS: skip the BQL around MMIO dispatch when the
  * target MemoryRegion was marked lockless (memory_region_disable_locking).
@@ -2284,7 +2285,7 @@ static uint64_t io_readx(CPUArchState *env, CPUTLBEntryFull *full,
     uint64_t val;
     MemTxResult r;
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_OPT_NOFP
     if (qemu_tcg_mode_2_lat()) {
         __nofp_sync_xmm_to_env(cpu);
@@ -2307,10 +2308,10 @@ static uint64_t io_readx(CPUArchState *env, CPUTLBEntryFull *full,
     save_iotlb_data(cpu, section, mr_offset);
 
     {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, full, addr, memop_size(op), false);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         r = memory_region_dispatch_read(mr, mr_offset, &val, op, full->attrs);
     }
@@ -2323,7 +2324,7 @@ static uint64_t io_readx(CPUArchState *env, CPUTLBEntryFull *full,
         cpu_transaction_failed(cpu, physaddr, addr, memop_size(op), access_type,
                                mmu_idx, full->attrs, r, retaddr);
     }
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_OPT_NOFP
     if (qemu_tcg_mode_2_lat()) {
         __nofp_sync_xmm_from_env(cpu);
@@ -2343,7 +2344,7 @@ static void io_writex(CPUArchState *env, CPUTLBEntryFull *full,
     MemoryRegion *mr;
     MemTxResult r;
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_OPT_NOFP
     if (qemu_tcg_mode_2_lat()) {
         __nofp_sync_xmm_to_env(cpu);
@@ -2366,10 +2367,10 @@ static void io_writex(CPUArchState *env, CPUTLBEntryFull *full,
     save_iotlb_data(cpu, section, mr_offset);
 
     {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, full, addr, memop_size(op), true);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         r = memory_region_dispatch_write(mr, mr_offset, val, op, full->attrs);
     }
@@ -2383,7 +2384,7 @@ static void io_writex(CPUArchState *env, CPUTLBEntryFull *full,
                                MMU_DATA_STORE, mmu_idx, full->attrs, r,
                                retaddr);
     }
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_OPT_NOFP
     if (qemu_tcg_mode_2_lat()) {
         __nofp_sync_xmm_from_env(cpu);
@@ -2436,7 +2437,7 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
                            CPUTLBEntryFull *full, uintptr_t retaddr)
 {
     ram_addr_t ram_addr = mem_vaddr + full->xlat_section;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 #ifdef CONFIG_LATX_HACK_MEM
     if (latx_hack_gpa_in_ram(ram_addr)) {
@@ -2479,21 +2480,21 @@ static int probe_access_internal(CPUArchState *env, vaddr addr,
                                  void **phost, CPUTLBEntryFull **pfull,
                                  uintptr_t retaddr, bool check_mem_cbs)
 {
-#ifdef CONFIG_LATS_AARCH64
-    uintptr_t index = tlb_index(env, mmu_idx, addr);
-    CPUTLBEntry *entry = tlb_entry(env, mmu_idx, addr);
-    uint64_t tlb_addr = tlb_read_idx(entry, access_type);
-#else
+#ifdef CONFIG_LATS_X86_64
     uintptr_t index;
     CPUTLBEntry *entry;
     uint64_t tlb_addr;
+#else
+    uintptr_t index = tlb_index(env, mmu_idx, addr);
+    CPUTLBEntry *entry = tlb_entry(env, mmu_idx, addr);
+    uint64_t tlb_addr = tlb_read_idx(entry, access_type);
 #endif
     vaddr page_addr = addr & TARGET_PAGE_MASK;
     int flags = TLB_FLAGS_MASK & ~TLB_FORCE_SLOW;
     bool force_mmio = check_mem_cbs && cpu_plugin_mem_cbs_enabled(env_cpu(env));
     CPUTLBEntryFull *full;
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
     index = tlb_index(env, mmu_idx, addr);
     entry = tlb_entry(env, mmu_idx, addr);
     tlb_addr = tlb_read_idx(entry, access_type);
@@ -2504,10 +2505,7 @@ static int probe_access_internal(CPUArchState *env, vaddr addr,
         if (!victim_tlb_hit(env, mmu_idx, index, access_type, page_addr)) {
             CPUState *cs = env_cpu(env);
 
-#ifdef CONFIG_LATS_AARCH64
-            if (!cs->cc->tcg_ops->tlb_fill(cs, addr, fault_size, access_type,
-                                           mmu_idx, nonfault, retaddr)) {
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_OPT
             if (!x86_cpu_tlb_fill(cs, addr, fault_size, access_type,
                                            mmu_idx, nonfault, retaddr)) {
@@ -2515,6 +2513,9 @@ static int probe_access_internal(CPUArchState *env, vaddr addr,
             if (!cs->cc->tcg_ops->tlb_fill(cs, addr, fault_size, access_type,
                                            mmu_idx, nonfault, retaddr)) {
 #endif
+#else
+            if (!cs->cc->tcg_ops->tlb_fill(cs, addr, fault_size, access_type,
+                                           mmu_idx, nonfault, retaddr)) {
 #endif
                 /* Non-faulting page table read failed.  */
                 *phost = NULL;
@@ -2693,14 +2694,11 @@ tb_page_addr_t get_page_addr_code_hostp(CPUArchState *env, vaddr addr,
     if (hostp) {
         *hostp = p;
     }
-#ifndef CONFIG_LATS_AARCH64
-
-#ifdef CONFIG_LATX_HACK_MEM
+#if defined(CONFIG_LATS_X86_64) && defined(CONFIG_LATX_HACK_MEM)
     if (((uint64_t)p & HACK_RAMBASE_MASK) == HACK_RAMBASE) {
         return (uint64_t)p & ~(HACK_RAMBASE);
     }
 #endif
-
     return qemu_ram_addr_from_host_nofail(p);
 }
 
@@ -2731,13 +2729,10 @@ tb_page_addr_t get_page_addr_code_hostp_noexit(CPUArchState *env, vaddr addr,
     if (hostp) {
         *hostp = p;
     }
-
-#ifdef CONFIG_LATX_HACK_MEM
+#if defined(CONFIG_LATS_X86_64) && defined(CONFIG_LATX_HACK_MEM)
     if (((uint64_t)p & HACK_RAMBASE_MASK) == HACK_RAMBASE) {
         return (uint64_t)p & ~(HACK_RAMBASE);
     }
-#endif
-
 #endif
     return qemu_ram_addr_from_host_nofail(p);
 }
@@ -2866,7 +2861,7 @@ typedef struct MMULookupLocals {
  * tlb_fill will longjmp out.  Return true if the softmmu tlb for
  * @mmu_idx may have resized.
  */
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 bool tlb_rw_check(CPUArchState *env, MMUAccessType access_type, vaddr addr)
 {
@@ -2886,19 +2881,19 @@ static bool mmu_lookup1(CPUArchState *env, MMULookupPageData *data,
                         int mmu_idx, MMUAccessType access_type, uintptr_t ra)
 {
     vaddr addr = data->addr;
-#ifdef CONFIG_LATS_AARCH64
-    uintptr_t index = tlb_index(env, mmu_idx, addr);
-    CPUTLBEntry *entry = tlb_entry(env, mmu_idx, addr);
-    uint64_t tlb_addr = tlb_read_idx(entry, access_type);
-#else
+#ifdef CONFIG_LATS_X86_64
     uintptr_t index;
     CPUTLBEntry *entry;
     uint64_t tlb_addr;
+#else
+    uintptr_t index = tlb_index(env, mmu_idx, addr);
+    CPUTLBEntry *entry = tlb_entry(env, mmu_idx, addr);
+    uint64_t tlb_addr = tlb_read_idx(entry, access_type);
 #endif
     bool maybe_resized = false;
     CPUTLBEntryFull *full;
     int flags;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
     index = tlb_index(env, mmu_idx, addr);
     entry = tlb_entry(env, mmu_idx, addr);
@@ -3041,7 +3036,7 @@ static bool mmu_lookup(CPUArchState *env, vaddr addr, MemOpIdx oi,
     return crosspage;
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 static void *atomic_mmu_lookup_clear_smc_page(CPUArchState *env,
         vaddr addr, MemOpIdx oi, int size, uintptr_t retaddr)
 {
@@ -3115,9 +3110,7 @@ static void *atomic_mmu_lookup(CPUArchState *env, vaddr addr, MemOpIdx oi,
            or was not enforced by cpu_unaligned_access above.
            We might widen the access and emulate, but for now
            mark an exception and exit the cpu loop.  */
-#ifdef CONFIG_LATS_AARCH64
-        goto stop_the_world;
-#else
+#ifdef CONFIG_LATS_X86_64
         if (HAVE_CMPXCHG128 && (cpuinfo & CPUINFO_SCQ)
             && retop && *retop == 1 && (addr & 0xf) + size <= 16) {
             /* tell caller to handle this unaligned atomic */
@@ -3125,6 +3118,8 @@ static void *atomic_mmu_lookup(CPUArchState *env, vaddr addr, MemOpIdx oi,
         } else {
             goto stop_the_world;
         }
+#else
+        goto stop_the_world;
 #endif
     }
 
@@ -3412,9 +3407,7 @@ static uint64_t do_ld_beN(CPUArchState *env, MMULookupPageData *p,
     unsigned tmp, half_size;
 
     if (unlikely(p->flags & TLB_MMIO)) {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -3429,6 +3422,8 @@ static uint64_t do_ld_beN(CPUArchState *env, MMULookupPageData *p,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, p->size, false);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         return do_ld_mmio_beN(env, p->full, ret_be, p->addr, p->size,
                               mmu_idx, type, ra);
@@ -3480,9 +3475,7 @@ static Int128 do_ld16_beN(CPUArchState *env, MMULookupPageData *p,
     MemOp atom;
 
     if (unlikely(p->flags & TLB_MMIO)) {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -3499,6 +3492,8 @@ static Int128 do_ld16_beN(CPUArchState *env, MMULookupPageData *p,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, p->size, false);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         a = do_ld_mmio_beN(env, p->full, a, p->addr, size - 8,
                            mmu_idx, MMU_DATA_LOAD, ra);
@@ -3561,9 +3556,7 @@ static uint16_t do_ld_2(CPUArchState *env, MMULookupPageData *p, int mmu_idx,
     uint16_t ret;
 
     if (unlikely(p->flags & TLB_MMIO)) {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -3578,6 +3571,8 @@ static uint16_t do_ld_2(CPUArchState *env, MMULookupPageData *p, int mmu_idx,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, 2, false);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         ret = do_ld_mmio_beN(env, p->full, 0, p->addr, 2, mmu_idx, type, ra);
         if ((memop & MO_BSWAP) == MO_LE) {
@@ -3599,9 +3594,7 @@ static uint32_t do_ld_4(CPUArchState *env, MMULookupPageData *p, int mmu_idx,
     uint32_t ret;
 
     if (unlikely(p->flags & TLB_MMIO)) {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -3616,6 +3609,8 @@ static uint32_t do_ld_4(CPUArchState *env, MMULookupPageData *p, int mmu_idx,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, 4, false);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         ret = do_ld_mmio_beN(env, p->full, 0, p->addr, 4, mmu_idx, type, ra);
         if ((memop & MO_BSWAP) == MO_LE) {
@@ -3637,9 +3632,7 @@ static uint64_t do_ld_8(CPUArchState *env, MMULookupPageData *p, int mmu_idx,
     uint64_t ret;
 
     if (unlikely(p->flags & TLB_MMIO)) {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -3653,6 +3646,8 @@ static uint64_t do_ld_8(CPUArchState *env, MMULookupPageData *p, int mmu_idx,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, 8, false);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         ret = do_ld_mmio_beN(env, p->full, 0, p->addr, 8, mmu_idx, type, ra);
         if ((memop & MO_BSWAP) == MO_LE) {
@@ -3796,7 +3791,7 @@ uint64_t helper_ldq_mmu(CPUArchState *env, uint64_t addr,
 {
     tcg_debug_assert((get_memop(oi) & MO_SIZE) == MO_64);
     return do_ld8_mmu(env, addr, oi, retaddr, MMU_DATA_LOAD);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 }
 
 void latxs_helper_lddq_mmu(CPUArchState *env,
@@ -3851,7 +3846,7 @@ static Int128 do_ld16_mmu(CPUArchState *env, vaddr addr,
     crosspage = mmu_lookup(env, addr, oi, ra, MMU_DATA_LOAD, &l);
     if (likely(!crosspage)) {
         if (unlikely(l.page[0].flags & TLB_MMIO)) {
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
             TranslationBlock *tb = tcg_tb_lookup(ra);
             if (tb) {
@@ -4071,9 +4066,7 @@ static uint64_t do_st_leN(CPUArchState *env, MMULookupPageData *p,
     unsigned tmp, half_size;
 
     if (unlikely(p->flags & TLB_MMIO)) {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -4088,6 +4081,8 @@ static uint64_t do_st_leN(CPUArchState *env, MMULookupPageData *p,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, p->size, true);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         return do_st_mmio_leN(env, p->full, val_le, p->addr,
                               p->size, mmu_idx, ra);
@@ -4143,9 +4138,7 @@ static uint64_t do_st16_leN(CPUArchState *env, MMULookupPageData *p,
     MemOp atom;
 
     if (unlikely(p->flags & TLB_MMIO)) {
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -4162,6 +4155,8 @@ static uint64_t do_st16_leN(CPUArchState *env, MMULookupPageData *p,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, p->size, true);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         do_st_mmio_leN(env, p->full, int128_getlo(val_le),
                        p->addr, 8, mmu_idx, ra);
@@ -4184,10 +4179,10 @@ static uint64_t do_st16_leN(CPUArchState *env, MMULookupPageData *p,
 
     case MO_ATOM_WITHIN16_PAIR:
         /* Since size > 8, this is the half that must be atomic. */
-#ifdef CONFIG_LATS_AARCH64
-        if (!HAVE_ATOMIC128_RW) {
-#else
+#ifdef CONFIG_LATS_X86_64
         if (!HAVE_CMPXCHG128 || !(cpuinfo & CPUINFO_SCQ)) {
+#else
+        if (!HAVE_ATOMIC128_RW) {
 #endif
             cpu_loop_exit_atomic(env_cpu(env), ra);
         }
@@ -4229,9 +4224,7 @@ static void do_st_2(CPUArchState *env, MMULookupPageData *p, uint16_t val,
         if ((memop & MO_BSWAP) != MO_LE) {
             val = bswap16(val);
         }
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -4245,6 +4238,8 @@ static void do_st_2(CPUArchState *env, MMULookupPageData *p, uint16_t val,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, 2, true);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         do_st_mmio_leN(env, p->full, val, p->addr, 2, mmu_idx, ra);
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
@@ -4265,9 +4260,7 @@ static void do_st_4(CPUArchState *env, MMULookupPageData *p, uint32_t val,
         if ((memop & MO_BSWAP) != MO_LE) {
             val = bswap32(val);
         }
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -4281,6 +4274,8 @@ static void do_st_4(CPUArchState *env, MMULookupPageData *p, uint32_t val,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, 4, true);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         do_st_mmio_leN(env, p->full, val, p->addr, 4, mmu_idx, ra);
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
@@ -4301,9 +4296,7 @@ static void do_st_8(CPUArchState *env, MMULookupPageData *p, uint64_t val,
         if ((memop & MO_BSWAP) != MO_LE) {
             val = bswap64(val);
         }
-#ifdef CONFIG_LATS_AARCH64
-        QEMU_IOTHREAD_LOCK_GUARD();
-#else
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
         TranslationBlock *tb = tcg_tb_lookup(ra);
         if (tb) {
@@ -4317,6 +4310,8 @@ static void do_st_8(CPUArchState *env, MMULookupPageData *p, uint64_t val,
         }
 #endif
         QEMU_IOTHREAD_LOCK_GUARD_MMIO(env, p->full, p->addr, 8, true);
+#else
+        QEMU_IOTHREAD_LOCK_GUARD();
 #endif
         do_st_mmio_leN(env, p->full, val, p->addr, 8, mmu_idx, ra);
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
@@ -4452,7 +4447,7 @@ void helper_stq_mmu(CPUArchState *env, uint64_t addr, uint64_t val,
     do_st8_mmu(env, addr, val, oi, retaddr);
 }
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 void latxs_helper_stdq_mmu(CPUArchState *env,
         uint64_t addr,
         uint64_t val,
@@ -4503,7 +4498,7 @@ static void do_st16_mmu(CPUArchState *env, vaddr addr, Int128 val,
             }
             a = int128_getlo(val);
             b = int128_gethi(val);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #ifdef CONFIG_LATX_PROFILER
             TranslationBlock *tb = tcg_tb_lookup(ra);
             if (tb) {
@@ -4575,7 +4570,7 @@ void helper_st16_mmu(CPUArchState *env, uint64_t addr, Int128 val,
 void helper_st_i128(CPUArchState *env, uint64_t addr, Int128 val, MemOpIdx oi)
 {
     helper_st16_mmu(env, addr, val, oi, GETPC());
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 }
 
 void *helper_mmu(CPUArchState *env, uint64_t addr, MemOpIdx oi, int size, uintptr_t ra)
@@ -4638,7 +4633,7 @@ void cpu_st16_mmu(CPUArchState *env, target_ulong addr, Int128 val,
 }
 
 #include "ldst_common.c.inc"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 #ifdef __loongarch__
 static inline Int128
@@ -4781,7 +4776,7 @@ uint64_t cpu_ldq_code_mmu(CPUArchState *env, abi_ptr addr,
 {
     return do_ld8_mmu(env, addr, oi, retaddr, MMU_INST_FETCH);
 }
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 
 

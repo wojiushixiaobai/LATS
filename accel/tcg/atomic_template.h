@@ -94,7 +94,8 @@ ABI_TYPE ATOMIC_NAME(xchg)(CPUArchState *env, target_ulong addr, ABI_TYPE val,
     DATA_TYPE *haddr = atomic_mmu_lookup(env, addr, oi, DATA_SIZE, retaddr, &retop);
     DATA_TYPE ret;
     /* unaligned xchg not cross 16B */
-#if defined(CONFIG_SOFTMMU) && defined(__loongarch__) && !defined(CONFIG_LATS_AARCH64)
+#if defined(CONFIG_SOFTMMU) && defined(HOST_LOONGARCH64) && \
+    defined(CONFIG_LATS_X86_64)
     if (HAVE_CMPXCHG128 && (cpuinfo & CPUINFO_SCQ)) {
         if (retop == -1) {
             ret = xchg_whole_le16(haddr, DATA_SIZE * 8, val);
