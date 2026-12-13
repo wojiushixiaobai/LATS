@@ -71,8 +71,9 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                     "ge", "lt", "gt", "le"} if cmpbr and not step else set()
         if direct != expected:
             sys.exit(f"{cmpbr=} {step=} {direct=} {expected=}")
-        for op in ("sp,$0xfff,leu", "x21,$0xfff000,ne", "x22,$0x0,gt"):
-            if (f" brcond_i64 {op}," in trace) != (cmpbr and not step):
+        for op in ("brcond_i64 sp,$0xfff,leu,", "brcond_i64 x21,$0xfff000,ne,",
+                   "brcond_i64 x22,$0x0,gt,", "movcond_i64 x4,x0,x1,x0,x1,gtu"):
+            if (f" {op}" in trace) != (cmpbr and not step):
                 sys.exit(f"{cmpbr=} {step=} unexpected lowering for {op}")
 
     # Check dependent writes and both versions of the patched block.

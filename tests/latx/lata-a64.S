@@ -349,6 +349,52 @@ shifted_test:
 	tst	x25, x23, lsr #1
 	add	x26, x25, #26
 	b.eq	failed
+	mov	x0, #-1
+	mov	x1, #1
+	mov	x2, #0x80000000
+	mov	x3, #0x100000000
+	b	select
+select:
+	cmp	x0, x1
+	csel	x4, x0, x1, hi
+	cmp	w2, w1
+	csinc	x5, x0, x1, ge
+	cmp	x1, x0
+	csinv	w6, w1, w2, hi
+	cmp	w0, w1
+	csneg	x7, x0, x1, lo
+	cmp	w2, #1, lsl #12
+	cset	x8, lt
+	cmp	x3, #4095
+	csetm	w9, gt
+	cmp	w3, w1
+	csel	x10, x1, x0, eq
+	cmp	x0, x1
+	csel	w0, w0, w1, le
+	cmp	w2, w1
+	csinc	w1, w2, w1, lt
+	mrs	x11, nzcv
+	b	select_sp
+select_sp:
+	mov	x12, sp
+	mov	sp, x3
+	cmp	wsp, #0
+	cset	x13, eq
+	cmp	sp, #4095
+	csetm	x14, hi
+	mov	sp, x12
+	cmp	x0, x1
+	csel	x15, x1, x2, al
+	cmp	x0, x1
+	csel	x16, x2, x1, nv
+	cmp	w2, #1
+	cset	w17, vs
+	cmp	x1, x2
+	mov	x1, #0
+	csel	x18, x1, x2, eq
+	mrs	x19, nzcv
+	b	selected
+selected:
 	mov	x0, #4
 	adr	x1, message
 	hlt	#0xf000
