@@ -25,6 +25,12 @@
 
 #ifndef CONFIG_SOFTMMU
 
+/* HAMT translates guest page tables and only exists in system mode. */
+int can_do_hamt(CPUX86State *env)
+{
+    return 0;
+}
+
 void lats_request_tb_exit(CPUState *cpu)
 {
     qatomic_set(&cpu->icount_decr_ptr->u16.high, -1);

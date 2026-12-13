@@ -2220,7 +2220,9 @@ void latx_tb_reset_jmp_target(TranslationBlock *tb, int n)
             tb->jmp_insn_offset[n]);
     /* HRAS CALL: restore the saved B cold + NOP two-word slot. */
     if (n == 0 && (tb->bool_flags & IS_HRAS_CALL)) {
+#if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
         latxs_hras_close_check_gate(tb);
+#endif
         if (tb->link_opt[n] == 2) {
             unsigned bytes = tb->jmp_reset_offset[0] - tb->jmp_insn_offset[0];
             g_assert(bytes == 8);

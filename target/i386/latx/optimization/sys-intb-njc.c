@@ -90,6 +90,7 @@ bool latxs_tr_gen_compact_njc_slot(void *pc_ptr, void *entry_ptr,
     g_assert(pc->val != entry->val && pc->val != tmp->val &&
              entry->val != tmp->val);
     if (mode == LATX_JMP_CACHE_HASH_PAGE) {
+#ifdef CONFIG_SOFTMMU
         bits = TB_JMP_CACHE_BITS;
         la_out2i(LISA_SRLI_D, entry, pc, TARGET_PAGE_BITS - TB_JMP_PAGE_BITS);
         la_out3(LISA_XOR, tmp, pc, entry);
@@ -99,6 +100,10 @@ bool latxs_tr_gen_compact_njc_slot(void *pc_ptr, void *entry_ptr,
         la_out2i(LISA_SRLI_D, tmp, tmp, TARGET_PAGE_BITS);
         la_out2ii(LISA_BSTRINS_D, entry, tmp, bits + 4, TB_JMP_PAGE_BITS + 5);
         return true;
+#else
+        /* User mode uses the generic jump cache hash for PAGE. */
+        return false;
+#endif
     }
     if (mode == LATX_JMP_CACHE_HASH_FULL) {
         la_out2i(LISA_SRLI_D, entry, pc, bits);

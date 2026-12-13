@@ -4072,10 +4072,12 @@ TranslationBlock *load_tu(CPUState *cpu, vaddr pc,
         if (option_soft_ras && tb->inst_ptr_offset) {
             if (option_rastoptp) {
                 /* All member addresses are final, none published yet. */
+#if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
                 if (option_tu_hras == 2 && latxs_hras_paired_return(tb)) {
                     latxs_ras_tp_link_initial(cpu, tb, tb->s_data->next_tb[1]);
                     continue;
                 }
+#endif
                 uint64_t return_pc = tb->pc + tb->size;
                 for (int j = 0; j < tu_head->tb_count; ++j) {
                     TranslationBlock *next = curr_tb_vector[j];
