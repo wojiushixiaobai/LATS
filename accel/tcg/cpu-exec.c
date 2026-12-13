@@ -17,10 +17,12 @@
  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "qemu/osdep.h"
+#ifndef CONFIG_LATS_AARCH64
 #include "sys-aot.h"
 #include "latx-sigrt-sys.h"
 #include "hamt.h"
-#include "qemu/osdep.h"
+#endif
 #include "qemu/qemu-print.h"
 #include "qapi/error.h"
 #include "qapi/type-helpers.h"
@@ -46,6 +48,7 @@
 #include "tb-hash.h"
 #include "tb-context.h"
 #include "internal.h"
+#ifndef CONFIG_LATS_AARCH64
 #include "tcg/tcg-split-tb.h"
 #include "qemu/cacheflush.h"
 #include "qemu/memalign.h"
@@ -62,6 +65,7 @@
 
 #ifdef CONFIG_LATX_TU
 #include "latx-tu.h"
+#endif
 #endif
 /* -icount align implementation. */
 
@@ -183,7 +187,9 @@ uint32_t curr_cflags(CPUState *cpu)
         cflags |= CF_NO_GOTO_TB | 1;
     } else if (qemu_loglevel_mask(CPU_LOG_TB_NOCHAIN)) {
         cflags |= CF_NO_GOTO_TB;
+#ifndef CONFIG_LATS_AARCH64
         cflags |= CF_NO_GOTO_PTR;
+#endif
     }
 
     return cflags;
@@ -203,7 +209,11 @@ static bool tb_lookup_cmp(const void *p, const void *d)
     const TranslationBlock *tb = p;
     const struct tb_desc *desc = d;
 
+#ifdef CONFIG_LATS_AARCH64
+    if (tb->pc == desc->pc &&
+#else
     if ((tb_cflags(tb) & CF_PCREL || tb->pc == desc->pc) &&
+#endif
         tb_page_addr0(tb) == desc->page_addr0 &&
         tb->cs_base == desc->cs_base &&
         tb->flags == desc->flags &&
@@ -235,6 +245,9 @@ static bool tb_lookup_cmp(const void *p, const void *d)
     return false;
 }
 
+#ifdef CONFIG_LATS_AARCH64
+static TranslationBlock *tb_htable_lookup(CPUState *cpu, vaddr pc,
+#else
 static bool tb_lookup_cmp_noexit(const void *p, const void *d)
 {
     const TranslationBlock *tb = p;
@@ -460,6 +473,7 @@ TranslationBlock *tb_htable_lookup_noexit(CPUState *cpu, vaddr pc,
 }
 
 static TranslationBlock *aot_tb_htable_lookup(CPUState *cpu, vaddr pc,
+#endif
                                           uint64_t cs_base, uint32_t flags,
                                           uint32_t cflags)
 {
@@ -477,6 +491,11 @@ static TranslationBlock *aot_tb_htable_lookup(CPUState *cpu, vaddr pc,
         return NULL;
     }
     desc.page_addr0 = phys_pc;
+#ifdef CONFIG_LATS_AARCH64
+    h = tb_hash_func(phys_pc, pc,
+                     flags, cs_base, cflags);
+    return qht_lookup_custom(&tb_ctx.htable, &desc, h, tb_lookup_cmp);
+#else
     h = tb_hash_func(phys_pc, (cflags & CF_PCREL ? 0 : pc),
                      flags, cs_base, cflags);
 
@@ -554,19 +573,57 @@ static TranslationBlock *cpu_tb_lookup(CPUState *cpu, vaddr pc,
         tb = tb_lookup(cpu, pc, cs_base, *flags, cflags);
     }
     return tb;
+#endif
 }
 
 /* Might cause an exception, so have a longjmp destination ready */
+#ifdef CONFIG_LATS_AARCH64
+static inline TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
+#else
 TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
+#endif
                                           uint64_t cs_base, uint32_t flags,
                                           uint32_t cflags)
 {
     TranslationBlock *tb;
+#ifdef CONFIG_LATS_AARCH64
+    CPUJumpCache *jc;
+    uint32_t hash;
+
+#else
     CPUJumpCacheEntry *entry;
 
+#endif
     /* we should never be trying to look up an INVALID tb */
     tcg_debug_assert(!(cflags & CF_INVALID));
 
+#ifdef CONFIG_LATS_AARCH64
+    hash = tb_jmp_cache_hash_func(pc);
+    jc = cpu->tb_jmp_cache;
+
+    if (cflags & CF_PCREL) {
+        /* Use acquire to ensure current load of pc from jc. */
+        tb = qatomic_load_acquire(&jc->array[hash].tb);
+
+        if (likely(tb &&
+                   jc->array[hash].pc == pc &&
+                   tb->cs_base == cs_base &&
+                   tb->flags == flags &&
+                   tb_cflags(tb) == cflags)) {
+            return tb;
+        }
+        tb = tb_htable_lookup(cpu, pc, cs_base, flags, cflags);
+        if (tb == NULL) {
+            return NULL;
+        }
+        jc->array[hash].pc = pc;
+        /* Ensure pc is written first. */
+        qatomic_store_release(&jc->array[hash].tb, tb);
+    } else {
+        /* Use rcu_read to ensure current load of pc from *tb. */
+        tb = qatomic_rcu_read(&jc->array[hash].tb);
+
+#else
 #ifdef CONFIG_LATX_PRINT
     if (flags & HF_CPL_MASK) {
         tb_lookup_cnt[cpu->cpu_index + 4]++;
@@ -613,11 +670,13 @@ TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
         /* Use rcu_read to ensure current load of pc from *tb. */
         tb = tb_jmp_cache_load(entry, false);
 
+#endif
         if (likely(tb &&
                    tb->pc == pc &&
                    tb->cs_base == cs_base &&
                    tb->flags == flags &&
                    tb_cflags(tb) == cflags)) {
+#ifndef CONFIG_LATS_AARCH64
 #ifdef CONFIG_LATX_PRINT
             if (flags & HF_CPL_MASK) {
                 tb_jc_cnt[cpu->cpu_index + 4]++;
@@ -625,16 +684,23 @@ TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
                 tb_jc_cnt[cpu->cpu_index]++;
             }
 #endif
+#endif
             return tb;
         }
         tb = tb_htable_lookup(cpu, pc, cs_base, flags, cflags);
+#ifndef CONFIG_LATS_AARCH64
         if (tucp_fast_lookup_check() && tb && TB_TU_PAGES(tb) &&
             !cpu_tupage_check(cpu, tb, flags)) {
             tb = NULL;
         }
+#endif
         if (tb == NULL) {
             return NULL;
         }
+#ifdef CONFIG_LATS_AARCH64
+        /* Use the pc value already stored in tb->pc. */
+        qatomic_set(&jc->array[hash].tb, tb);
+#else
 #ifdef CONFIG_LATX_PRINT
         if (flags & HF_CPL_MASK) {
             tb_htable_cnt[cpu->cpu_index + 4]++;
@@ -653,9 +719,11 @@ TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
             tb_jmp_cache_insert(cpu, pc, false, tb);
         }
 #endif
+#endif
     }
 
     return tb;
+#ifndef CONFIG_LATS_AARCH64
 }
 
 TranslationBlock *aot_tb_lookup(CPUState *cpu, vaddr pc,
@@ -685,6 +753,7 @@ TranslationBlock *export_tb_lookup(CPUState *cpu, vaddr pc,
                                           uint32_t cflags)
 {
     return tb_lookup(cpu, pc, cs_base, flags, cflags);
+#endif
 }
 
 static void log_cpu_exec(vaddr pc, CPUState *cpu,
@@ -694,7 +763,11 @@ static void log_cpu_exec(vaddr pc, CPUState *cpu,
         qemu_log_mask(CPU_LOG_EXEC,
                       "Trace %d: %p [%08" PRIx64
                       "/%016" VADDR_PRIx "/%08x/%08x] %s\n",
+#ifdef CONFIG_LATS_AARCH64
+                      cpu->cpu_index, tb->tc.ptr, tb->cs_base, pc,
+#else
                       cpu->cpu_index, tb->tc.ptr, (uint64_t)tb->cs_base, pc,
+#endif
                       tb->flags, tb->cflags, lookup_symbol(pc));
 
         if (qemu_loglevel_mask(CPU_LOG_TB_CPU)) {
@@ -816,7 +889,11 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
 
     tb = tb_lookup(cpu, pc, cs_base, flags, cflags);
     if (tb == NULL) {
+#ifdef CONFIG_LATS_AARCH64
+        return tcg_code_gen_epilogue;
+#else
         return tcg_code_gen_epilogue[curr_mtcc(env)];
+#endif
     }
 
     if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
@@ -824,6 +901,7 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
     }
 
     return tb->tc.ptr;
+#ifndef CONFIG_LATS_AARCH64
 }
 
 #include "target/i386/latx/include/latx-helper.h"
@@ -1513,6 +1591,7 @@ static void signal_relink_jmp_target(TranslationBlock *tb, int n)
         qatomic_set((uint64_t*)jmp_inst_ptr, inst);
         flush_idcache_range((uintptr_t)jmp_inst_ptr, (uintptr_t)jmp_inst_ptr, 8);
     }
+#endif
 }
 
 /* Execute a TB, and fix up the CPU state afterwards if necessary */
@@ -1525,6 +1604,16 @@ static void signal_relink_jmp_target(TranslationBlock *tb, int n)
  * TCG is not considered a security-sensitive part of QEMU so this does not
  * affect the impact of CFI in environment with high security requirements
  */
+#ifdef CONFIG_LATS_AARCH64
+static inline TranslationBlock * QEMU_DISABLE_CFI
+cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit)
+{
+    CPUArchState *env = cpu->env_ptr;
+    uintptr_t ret;
+    TranslationBlock *last_tb;
+    const void *tb_ptr = itb->tc.ptr;
+
+#else
 static TranslationBlock * QEMU_DISABLE_CFI
 cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit,
             const void *entry)
@@ -1534,10 +1623,16 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit,
     TranslationBlock *last_tb;
     const void *tb_ptr = entry ? entry : itb->tc.ptr;
 
+#endif
     if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
         log_cpu_exec(log_pc(cpu, itb), cpu, itb);
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    qemu_thread_jit_execute();
+    ret = tcg_qemu_tb_exec(env, tb_ptr);
+    cpu->can_do_io = 1;
+#else
     cpu->curr_exec_tb = itb;
 
     uint32_t mtcc_id = curr_mtcc(env);
@@ -1650,6 +1745,7 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit,
         }
     }
 #endif
+#endif
     qemu_plugin_disable_mem_helpers(cpu);
     /*
      * TODO: Delay swapping back to the read-write region of the TB
@@ -1659,6 +1755,35 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit,
      * If we insist on touching both the RX and the RW pages, we
      * double the host TLB pressure.
      */
+#ifdef CONFIG_LATS_AARCH64
+    last_tb = tcg_splitwx_to_rw((void *)(ret & ~TB_EXIT_MASK));
+    *tb_exit = ret & TB_EXIT_MASK;
+
+    trace_exec_tb_exit(last_tb, *tb_exit);
+
+    if (*tb_exit > TB_EXIT_IDX1) {
+        /* We didn't start executing this TB (eg because the instruction
+         * counter hit zero); we must restore the guest PC to the address
+         * of the start of the TB.
+         */
+        CPUClass *cc = CPU_GET_CLASS(cpu);
+
+        if (cc->tcg_ops->synchronize_from_tb) {
+            cc->tcg_ops->synchronize_from_tb(cpu, last_tb);
+        } else {
+            tcg_debug_assert(!(tb_cflags(last_tb) & CF_PCREL));
+            assert(cc->set_pc);
+            cc->set_pc(cpu, last_tb->pc);
+        }
+        if (qemu_loglevel_mask(CPU_LOG_EXEC)) {
+            vaddr pc = log_pc(cpu, last_tb);
+            if (qemu_log_in_addr_range(pc)) {
+                qemu_log("Stopped execution of TB chain before %p [%016"
+                         VADDR_PRIx "] %s\n",
+                         last_tb->tc.ptr, pc, lookup_symbol(pc));
+            }
+        }
+#else
     if (option_split_tb) {
         last_tb = (void *)(ret & ~TB_EXIT_MASK);
         if (last_tb && split_tb_base_ok())  {
@@ -1713,6 +1838,7 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit,
             }
         }
 #endif
+#endif
     }
 
     /*
@@ -1729,6 +1855,24 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit,
 }
 
 
+#ifdef CONFIG_LATS_AARCH64
+static void cpu_exec_enter(CPUState *cpu)
+{
+    CPUClass *cc = CPU_GET_CLASS(cpu);
+
+    if (cc->tcg_ops->cpu_exec_enter) {
+        cc->tcg_ops->cpu_exec_enter(cpu);
+    }
+}
+
+static void cpu_exec_exit(CPUState *cpu)
+{
+    CPUClass *cc = CPU_GET_CLASS(cpu);
+
+    if (cc->tcg_ops->cpu_exec_exit) {
+        cc->tcg_ops->cpu_exec_exit(cpu);
+    }
+#else
 static inline void cpu_exec_enter(CPUState *cpu)
 {
 #ifdef CONFIG_LATX_OPT
@@ -1763,19 +1907,24 @@ static inline void cpu_exec_exit(CPUState *cpu)
         cc->tcg_ops->cpu_exec_exit(cpu);
     }
 #endif
+#endif
 }
 
 static void cpu_exec_longjmp_cleanup(CPUState *cpu)
 {
+#ifndef CONFIG_LATS_AARCH64
     /* A nonlocal exit can discard an LLVM host frame while its ordinary
      * callee runs. Its cached return must not reenter the discarded frame. */
+#endif
     /* Non-buggy compilers preserve this; assert the correct value. */
     g_assert(cpu == current_cpu);
 
+#ifndef CONFIG_LATS_AARCH64
 #if defined(TARGET_I386) && defined(CONFIG_SOFTMMU)
     if (cpu->exception_index != EXCP_ATOMIC) {
         cpu->env_ptr->aot_native_atomic.descriptor = 0;
     }
+#endif
 #endif
 #ifdef CONFIG_USER_ONLY
     clear_helper_retaddr();
@@ -1783,6 +1932,7 @@ static void cpu_exec_longjmp_cleanup(CPUState *cpu)
         mmap_unlock();
     }
 #else
+#ifndef CONFIG_LATS_AARCH64
 #if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
     if (aot_tu_enabled() && hamt_enabled() && option_rastoptp) {
         latxs_flush_soft_ras(cpu);
@@ -1802,6 +1952,7 @@ static void cpu_exec_longjmp_cleanup(CPUState *cpu)
             ras->patching_tb = NULL;
         }
     }
+#endif
     /*
      * For softmmu, a tlb_fill fault during translation will land here,
      * and we need to release any page locks held.  In system mode we
@@ -1817,6 +1968,12 @@ static void cpu_exec_longjmp_cleanup(CPUState *cpu)
      * capture the cpu_loop_exit longjmp, perform the cleanup, and
      * jump again to arrive here.
      */
+#ifdef CONFIG_LATS_AARCH64
+    if (tcg_ctx->gen_tb) {
+        tb_unlock_pages(tcg_ctx->gen_tb);
+        tcg_ctx->gen_tb = NULL;
+    }
+#else
 #if defined(CONFIG_LATX_TCG_MODE)
     if (tcg_ctx->gen_tb) {
         tb_unlock_pages(tcg_ctx->gen_tb);
@@ -1826,15 +1983,18 @@ static void cpu_exec_longjmp_cleanup(CPUState *cpu)
     tb_unlock_ctx_pages(1);
 #endif
 #endif
+#endif
     if (qemu_mutex_iothread_locked()) {
         qemu_mutex_unlock_iothread();
     }
     assert_no_pages_locked();
+#ifndef CONFIG_LATS_AARCH64
 
 #ifdef CONFIG_LATX_OPT_NOFP
     if (qemu_tcg_mode_2_lat()) {
         __nofp_sync_xmm_from_env(cpu);
     }
+#endif
 #endif
 }
 
@@ -1846,14 +2006,17 @@ void cpu_exec_step_atomic(CPUState *cpu)
     uint64_t cs_base;
     uint32_t flags, cflags;
     int tb_exit;
+#ifndef CONFIG_LATS_AARCH64
     volatile bool exec_entered = false;
     volatile bool native_atomic = false;
 
+#endif
     if (sigsetjmp(cpu->jmp_env, 0) == 0) {
         start_exclusive();
         g_assert(cpu == current_cpu);
         g_assert(!cpu->running);
         cpu->running = true;
+#ifndef CONFIG_LATS_AARCH64
 
 #if defined(TARGET_I386) && defined(CONFIG_SOFTMMU)
         if (env->aot_native_atomic.descriptor) {
@@ -1863,6 +2026,7 @@ void cpu_exec_step_atomic(CPUState *cpu)
         }
 #endif
 
+#endif
         cpu_get_tb_cpu_state(env, &pc, &cs_base, &flags);
 
         cflags = curr_cflags(cpu);
@@ -1885,6 +2049,14 @@ void cpu_exec_step_atomic(CPUState *cpu)
         }
 
         cpu_exec_enter(cpu);
+#ifdef CONFIG_LATS_AARCH64
+        /* execute the generated code */
+        trace_exec_tb(tb, pc);
+        cpu_tb_exec(cpu, tb, &tb_exit);
+        cpu_exec_exit(cpu);
+    } else {
+        cpu_exec_longjmp_cleanup(cpu);
+#else
         exec_entered = true;
         /* execute the generated code */
         trace_exec_tb(tb, pc);
@@ -1898,6 +2070,7 @@ void cpu_exec_step_atomic(CPUState *cpu)
             cpu_exec_exit(cpu);
             exec_entered = false;
         }
+#endif
     }
 
     /*
@@ -1905,38 +2078,55 @@ void cpu_exec_step_atomic(CPUState *cpu)
      * be in the region if we longjump out of either the codegen or
      * the execution.
      */
+#ifndef CONFIG_LATS_AARCH64
 atomic_done:
+#endif
     g_assert(cpu_in_exclusive_context(cpu));
     cpu->running = false;
     end_exclusive();
+#ifndef CONFIG_LATS_AARCH64
 #ifdef CONFIG_LATX_OPT_NOFP
     if (native_atomic) {
         __nofp_sync_xmm_from_env(cpu);
     }
 #endif
+#endif
 }
 
 void tb_set_jmp_target(TranslationBlock *tb, int n, uintptr_t addr)
 {
+#ifndef CONFIG_LATS_AARCH64
     if (qemu_tcg_mode_2_lat()) g_assert(0);
+#endif
     /*
      * Get the rx view of the structure, from which we find the
      * executable code address, and tb_target_set_jmp_target can
      * produce a pc-relative displacement to jmp_target_addr[n].
      */
+#ifdef CONFIG_LATS_AARCH64
+    const TranslationBlock *c_tb = tcg_splitwx_to_rx(tb);
+#endif
     uintptr_t offset = tb->jmp_insn_offset[n];
     uintptr_t jmp_rx = (uintptr_t)tb->tc.ptr + offset;
     uintptr_t jmp_rw = jmp_rx - tcg_splitwx_diff;
 
     tb->jmp_target_addr[n] = addr;
+#ifdef CONFIG_LATS_AARCH64
+    tb_target_set_jmp_target(c_tb, n, jmp_rx, jmp_rw);
+}
+
+static inline void tb_add_jump(TranslationBlock *tb, int n,
+#else
     tb_target_set_jmp_target(tb, n, jmp_rx, jmp_rw);
 }
 
 static void tb_add_jump(TranslationBlock *tb, int n,
+#endif
                                TranslationBlock *tb_next)
 {
     uintptr_t old;
 
+#ifndef CONFIG_LATS_AARCH64
     if (check_misc_flags(tb, MF_END_SYSCALL)) {
         if (option_opt_syscall == 1) {
             current_cpu->env_ptr->syscall_tb = (void *)tb_next->tc.ptr;
@@ -1987,6 +2177,7 @@ static void tb_add_jump(TranslationBlock *tb, int n,
         }
     }
 #endif
+#endif
     qemu_thread_jit_write();
     assert(n < ARRAY_SIZE(tb->jmp_list_next));
     qemu_spin_lock(&tb_next->jmp_lock);
@@ -2002,6 +2193,11 @@ static void tb_add_jump(TranslationBlock *tb, int n,
         goto out_unlock_next;
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    /* patch the native jump address */
+    tb_set_jmp_target(tb, n, (uintptr_t)tb_next->tc.ptr);
+
+#else
     /*
      * We must set the link_status to 1 before the actual linking
      * occurs to avoid encountering a race condition when invoking
@@ -2018,6 +2214,7 @@ static void tb_add_jump(TranslationBlock *tb, int n,
         assert(0);
     }
 
+#endif
     /* add in TB jmp list */
     tb->jmp_list_next[n] = tb_next->jmp_list_head;
     tb_next->jmp_list_head = (uintptr_t)tb | n;
@@ -2033,7 +2230,11 @@ static void tb_add_jump(TranslationBlock *tb, int n,
     return;
 }
 
+#ifdef CONFIG_LATS_AARCH64
+static inline bool cpu_handle_halt(CPUState *cpu)
+#else
 static bool cpu_handle_halt(CPUState *cpu)
+#endif
 {
 #ifndef CONFIG_USER_ONLY
     if (cpu->halted) {
@@ -2046,6 +2247,12 @@ static bool cpu_handle_halt(CPUState *cpu)
             qemu_mutex_unlock_iothread();
         }
 #endif /* TARGET_I386 */
+#ifdef CONFIG_LATS_AARCH64
+        if (!cpu_has_work(cpu)) {
+            return true;
+        }
+
+#else
 #ifdef CONFIG_LATX_OPT
         if (x86_cpu_pending_interrupt(cpu, cpu->interrupt_request) == 0) {
             return true;
@@ -2056,6 +2263,7 @@ static bool cpu_handle_halt(CPUState *cpu)
         }
 #endif
 
+#endif
         cpu->halted = 0;
     }
 #endif /* !CONFIG_USER_ONLY */
@@ -2063,7 +2271,11 @@ static bool cpu_handle_halt(CPUState *cpu)
     return false;
 }
 
+#ifdef CONFIG_LATS_AARCH64
+static inline void cpu_handle_debug_exception(CPUState *cpu)
+#else
 static void cpu_handle_debug_exception(CPUState *cpu)
+#endif
 {
     CPUClass *cc = CPU_GET_CLASS(cpu);
     CPUWatchpoint *wp;
@@ -2079,12 +2291,16 @@ static void cpu_handle_debug_exception(CPUState *cpu)
     }
 }
 
+#ifdef CONFIG_LATS_AARCH64
+static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
+#else
 #ifdef CONFIG_LATX_OPT
 extern void x86_cpu_do_interrupt(CPUState *cpu);
 extern bool x86_cpu_exec_interrupt(CPUState *cpu, int int_req);
 #endif
 
 static bool cpu_handle_exception(CPUState *cpu, int *ret)
+#endif
 {
     if (cpu->exception_index < 0) {
 #ifndef CONFIG_USER_ONLY
@@ -2097,8 +2313,10 @@ static bool cpu_handle_exception(CPUState *cpu, int *ret)
 #endif
         return false;
     }
+#ifndef CONFIG_LATS_AARCH64
 #if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
     cpu->env_ptr->aot_observed_call_pending.valid = false;
+#endif
 #endif
     if (cpu->exception_index >= EXCP_INTERRUPT) {
         /* exit request from the cpu execution loop */
@@ -2122,6 +2340,12 @@ static bool cpu_handle_exception(CPUState *cpu, int *ret)
         return true;
 #else
         if (replay_exception()) {
+#ifdef CONFIG_LATS_AARCH64
+            CPUClass *cc = CPU_GET_CLASS(cpu);
+            qemu_mutex_lock_iothread();
+            cc->tcg_ops->do_interrupt(cpu);
+            qemu_mutex_unlock_iothread();
+#else
 #ifdef CONFIG_LATX_OPT
             /*qemu_mutex_lock_iothread();*/
             x86_cpu_do_interrupt(cpu);
@@ -2131,6 +2355,7 @@ static bool cpu_handle_exception(CPUState *cpu, int *ret)
             qemu_mutex_lock_iothread();
             cc->tcg_ops->do_interrupt(cpu);
             qemu_mutex_unlock_iothread();
+#endif
 #endif
             cpu->exception_index = -1;
 
@@ -2161,7 +2386,11 @@ static bool cpu_handle_exception(CPUState *cpu, int *ret)
  * "real" interrupt event later. It does not need to be recorded for
  * replay purposes.
  */
+#ifdef CONFIG_LATS_AARCH64
+static inline bool need_replay_interrupt(int interrupt_request)
+#else
 static bool need_replay_interrupt(int interrupt_request)
+#endif
 {
 #if defined(TARGET_I386)
     return !(interrupt_request & CPU_INTERRUPT_POLL);
@@ -2171,6 +2400,11 @@ static bool need_replay_interrupt(int interrupt_request)
 }
 #endif /* !CONFIG_USER_ONLY */
 
+#ifdef CONFIG_LATS_AARCH64
+static inline bool cpu_handle_interrupt(CPUState *cpu,
+                                        TranslationBlock **last_tb)
+{
+#else
 #if defined(CONFIG_LATX_OPT) && defined(TARGET_I386) && \
     !defined(CONFIG_USER_ONLY)
 static bool latx_maskable_interrupt_gate_closed(CPUState *cpu,
@@ -2201,6 +2435,7 @@ static bool cpu_handle_interrupt(CPUState *cpu,
     int interrupt_request;
 #endif
 
+#endif
     /*
      * If we have requested custom cflags with CF_NOIRQ we should
      * skip checking here. Any pending interrupts will get picked up
@@ -2210,6 +2445,15 @@ static bool cpu_handle_interrupt(CPUState *cpu,
         return false;
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    /* Clear the interrupt flag now since we're processing
+     * cpu->interrupt_request and cpu->exit_request.
+     * Ensure zeroing happens before reading cpu->exit_request or
+     * cpu->interrupt_request (see also smp_wmb in cpu_exit())
+     */
+    qatomic_set_mb(&cpu_neg(cpu)->icount_decr.u16.high, 0);
+
+#else
     /*
      * Clear the interrupt flag now since we're processing
      * cpu->interrupt_request and cpu->exit_request.
@@ -2249,6 +2493,7 @@ static bool cpu_handle_interrupt(CPUState *cpu,
     }
 #endif
 
+#endif
     if (unlikely(qatomic_read(&cpu->interrupt_request))) {
         int interrupt_request;
         qemu_mutex_lock_iothread();
@@ -2298,6 +2543,12 @@ static bool cpu_handle_interrupt(CPUState *cpu,
            True when it is, and we should restart on a new TB,
            and via longjmp via cpu_loop_exit.  */
         else {
+#ifdef CONFIG_LATS_AARCH64
+            CPUClass *cc = CPU_GET_CLASS(cpu);
+
+            if (cc->tcg_ops->cpu_exec_interrupt &&
+                cc->tcg_ops->cpu_exec_interrupt(cpu, interrupt_request)) {
+#else
 #ifndef CONFIG_LATX_OPT
             CPUClass *cc = CPU_GET_CLASS(cpu);
 
@@ -2308,6 +2559,7 @@ static bool cpu_handle_interrupt(CPUState *cpu,
 #endif
 #if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
                 cpu->env_ptr->aot_observed_call_pending.valid = false;
+#endif
 #endif
                 if (need_replay_interrupt(interrupt_request)) {
                     replay_interrupt();
@@ -2328,6 +2580,7 @@ static bool cpu_handle_interrupt(CPUState *cpu,
             /* The target hook may have updated the 'cpu->interrupt_request';
              * reload the 'interrupt_request' value */
             interrupt_request = cpu->interrupt_request;
+#ifndef CONFIG_LATS_AARCH64
 #ifdef CONFIG_LATX_OPT
             /*
              * Delivery was refused (interrupt gates closed: IF=0 or the
@@ -2342,12 +2595,15 @@ static bool cpu_handle_interrupt(CPUState *cpu,
                 lats_request_tb_exit(cpu);
             }
 #endif
+#endif
         }
 #endif /* !CONFIG_USER_ONLY */
         if (interrupt_request & CPU_INTERRUPT_EXITTB) {
             cpu->interrupt_request &= ~CPU_INTERRUPT_EXITTB;
+#ifndef CONFIG_LATS_AARCH64
 #if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
             cpu->env_ptr->aot_observed_call_pending.valid = false;
+#endif
 #endif
             /* ensure that no TB jump will be modified as
                the program flow was changed */
@@ -2359,7 +2615,14 @@ static bool cpu_handle_interrupt(CPUState *cpu,
     }
 
     /* Finally, check if we need to exit to the main loop.  */
+#ifdef CONFIG_LATS_AARCH64
+    if (unlikely(qatomic_read(&cpu->exit_request))
+        || (icount_enabled()
+            && (cpu->cflags_next_tb == -1 || cpu->cflags_next_tb & CF_USE_ICOUNT)
+            && cpu_neg(cpu)->icount_decr.u16.low + cpu->icount_extra == 0)) {
+#else
     if (cpu_exec_exit_pending(cpu)) {
+#endif
         qatomic_set(&cpu->exit_request, 0);
         if (cpu->exception_index == -1) {
             cpu->exception_index = EXCP_INTERRUPT;
@@ -2370,14 +2633,24 @@ static bool cpu_handle_interrupt(CPUState *cpu,
     return false;
 }
 
+#ifdef CONFIG_LATS_AARCH64
+static inline void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
+                                    vaddr pc, TranslationBlock **last_tb,
+                                    int *tb_exit)
+#else
 static void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
                                     vaddr pc, TranslationBlock **last_tb,
                                     int *tb_exit, const void *entry)
+#endif
 {
     int32_t insns_left;
 
     trace_exec_tb(tb, pc);
+#ifdef CONFIG_LATS_AARCH64
+    tb = cpu_tb_exec(cpu, tb, tb_exit);
+#else
     tb = cpu_tb_exec(cpu, tb, tb_exit, entry);
+#endif
     if (*tb_exit != TB_EXIT_REQUESTED) {
         *last_tb = tb;
         return;
@@ -2419,12 +2692,17 @@ static void cpu_loop_exec_tb(CPUState *cpu, TranslationBlock *tb,
 #endif
 }
 
+#ifdef CONFIG_LATS_AARCH64
+/* main execution loop */
+
+#else
 static inline ADDRX get_page(ADDRX pc)
 {
     return pc & TARGET_PAGE_MASK;
 }
 
 /* main execution loop */
+#endif
 static int __attribute__((noinline))
 cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
 {
@@ -2434,16 +2712,23 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
     while (!cpu_handle_exception(cpu, &ret)) {
         TranslationBlock *last_tb = NULL;
         int tb_exit = 0;
+#ifndef CONFIG_LATS_AARCH64
 #if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
         unsigned last_mtcc = 0;
         uint32_t last_full_count = 0, last_mtcc_count = 0;
 #endif
 
+#endif
         while (!cpu_handle_interrupt(cpu, &last_tb)) {
             TranslationBlock *tb;
             vaddr pc;
             uint64_t cs_base;
             uint32_t flags, cflags;
+#ifdef CONFIG_LATS_AARCH64
+
+            cpu_get_tb_cpu_state(cpu->env_ptr, &pc, &cs_base, &flags);
+
+#else
 #if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
             const void *call_entry = NULL;
             unsigned mtcc = curr_mtcc(cpu->env_ptr);
@@ -2487,6 +2772,7 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
             }
             cpu_get_tb_cpu_state(env, &pc, &cs_base, &flags);
 
+#endif
             /*
              * When requested, use an exact setting for cflags for the next
              * execution.  This is used for icount, precise smc, and stop-
@@ -2501,16 +2787,27 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
                 cpu->cflags_next_tb = -1;
             }
 
+#ifndef CONFIG_LATS_AARCH64
             if (env->aot_native_fault_active &&
                 (flags & HF_CPL_MASK) == HF_CPL_MASK) {
                 cflags = (cflags & ~CF_COUNT_MASK) |
                     CF_NO_GOTO_TB | CF_NO_GOTO_PTR | 1;
             }
 
+#endif
             if (check_for_breakpoints(cpu, pc, &cflags)) {
                 break;
             }
 
+#ifdef CONFIG_LATS_AARCH64
+            tb = tb_lookup(cpu, pc, cs_base, flags, cflags);
+            if (tb == NULL) {
+                CPUJumpCache *jc;
+                uint32_t h;
+
+                mmap_lock();
+                tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
+#else
             tb = cpu_tb_lookup(cpu, pc, cs_base, &flags, cflags);
 
             bool retry_aot = tb == NULL;
@@ -2551,12 +2848,24 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
 #else
                 tb = tb_gen_code(cpu, pc, cs_base, flags, cflags);
 #endif
+#endif
                 mmap_unlock();
 
                 /*
                  * We add the TB in the virtual pc hash table
                  * for the fast lookup
                  */
+#ifdef CONFIG_LATS_AARCH64
+                h = tb_jmp_cache_hash_func(pc);
+                jc = cpu->tb_jmp_cache;
+                if (cflags & CF_PCREL) {
+                    jc->array[h].pc = pc;
+                    /* Ensure pc is written first. */
+                    qatomic_store_release(&jc->array[h].tb, tb);
+                } else {
+                    /* Use the pc value already stored in tb->pc. */
+                    qatomic_set(&jc->array[h].tb, tb);
+#else
 #ifdef LATX_PCREL
                 if (cflags & CF_PCREL) {
                     if (tu_jmp_cache_can_insert(cpu, tb)) {
@@ -2570,9 +2879,30 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
                     if (tu_jmp_cache_can_insert(cpu, tb)) {
                         tb_jmp_cache_insert(cpu, pc, false, tb);
                     }
+#endif
                 }
             }
 
+#ifdef CONFIG_LATS_AARCH64
+#ifndef CONFIG_USER_ONLY
+            /*
+             * We don't take care of direct jumps when address mapping
+             * changes in system emulation.  So it's not safe to make a
+             * direct jump to a TB spanning two pages because the mapping
+             * for the second page can change.
+             */
+            if (tb_page_addr1(tb) != -1) {
+                last_tb = NULL;
+            }
+#endif
+            /* See if we can patch the calling TB. */
+            if (last_tb) {
+                tb_add_jump(last_tb, tb_exit, tb);
+            }
+
+            cpu_loop_exec_tb(cpu, tb, pc, &last_tb, &tb_exit);
+
+#else
 #if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
             if (observed_call.valid && tu_jmp_cache_can_insert(cpu, tb)) {
                 latx_record_call_entry(cpu, tb, &observed_call);
@@ -2649,14 +2979,17 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
 #endif
                              );
 
+#endif
             /* Try to align the host and virtual clocks
                if the guest is in advance */
             align_clocks(sc, cpu);
         }
+#ifndef CONFIG_LATS_AARCH64
 #ifdef CONFIG_LATX_OPT_NOFP
         if (qemu_tcg_mode_2_lat()) {
             __nofp_sync_fpr_to_env(cpu, 2);
         }
+#endif
 #endif
     }
     return ret;
@@ -2669,8 +3002,10 @@ static int cpu_exec_setjmp(CPUState *cpu, SyncClocks *sc)
         cpu_exec_longjmp_cleanup(cpu);
     }
 
+#ifndef CONFIG_LATS_AARCH64
 #if defined(CONFIG_LATX_TU) && defined(CONFIG_SOFTMMU)
     cpu->env_ptr->aot_observed_call_pending.valid = false;
+#endif
 #endif
     return cpu_exec_loop(cpu, sc);
 }
@@ -2706,6 +3041,7 @@ int cpu_exec(CPUState *cpu)
     return ret;
 }
 
+#ifndef CONFIG_LATS_AARCH64
 static LatxNJC *latx_njc_aligned_alloc(size_t entries)
 {
     size_t bytes = entries * sizeof(LatxNJCEntry);
@@ -2759,6 +3095,7 @@ void tcg_free_jump_caches(CPUJumpCache *jc, LatxNJC *njc)
     g_free_rcu(jc, rcu);
 }
 
+#endif
 void tcg_exec_realizefn(CPUState *cpu, Error **errp)
 {
     static bool tcg_target_initialized;
@@ -2769,6 +3106,10 @@ void tcg_exec_realizefn(CPUState *cpu, Error **errp)
         tcg_target_initialized = true;
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    cpu->tb_jmp_cache = g_new0(CPUJumpCache, 1);
+    tlb_init(cpu);
+#else
     tcg_alloc_jump_caches(&cpu->tb_jmp_cache, &cpu->latx_njc_cache);
     tlb_init(cpu);
 #ifdef CONFIG_SOFTMMU
@@ -2777,6 +3118,7 @@ void tcg_exec_realizefn(CPUState *cpu, Error **errp)
     if (option_soft_ras) {
         latxs_ras_init(cpu);
     }
+#endif
 #ifndef CONFIG_USER_ONLY
     tcg_iommu_init_notifier_list(cpu);
 #endif /* !CONFIG_USER_ONLY */
@@ -2790,9 +3132,14 @@ void tcg_exec_unrealizefn(CPUState *cpu)
     tcg_iommu_free_notifier_list(cpu);
 #endif /* !CONFIG_USER_ONLY */
 
+#ifdef CONFIG_LATS_AARCH64
+    tlb_destroy(cpu);
+    g_free_rcu(cpu->tb_jmp_cache, rcu);
+#else
 #ifdef CONFIG_SOFTMMU
     latx_pcid_cache_destroy(cpu);
 #endif
     tlb_destroy(cpu);
     tcg_free_jump_caches(cpu->tb_jmp_cache, cpu->latx_njc_cache);
+#endif
 }

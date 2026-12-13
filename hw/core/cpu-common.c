@@ -34,8 +34,10 @@
 #include "hw/qdev-properties.h"
 #include "trace.h"
 #include "qemu/plugin.h"
+#ifndef CONFIG_LATS_AARCH64
 #include "target/i386/latx/include/latx-sigrt-sys.h"
 
+#endif
 CPUState *cpu_by_arch_id(int64_t id)
 {
     CPUState *cpu;
@@ -87,7 +89,11 @@ void cpu_exit(CPUState *cpu)
     qatomic_set(&cpu->exit_request, 1);
     /* Ensure cpu_exec will see the exit request after TCG has exited.  */
     smp_wmb();
+#ifdef CONFIG_LATS_AARCH64
+    qatomic_set(&cpu->icount_decr_ptr->u16.high, -1);
+#else
     lats_request_tb_exit(cpu);
+#endif
 }
 
 static int cpu_common_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg)

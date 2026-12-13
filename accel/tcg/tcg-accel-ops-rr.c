@@ -36,12 +36,14 @@
 #include "tcg-accel-ops.h"
 #include "tcg-accel-ops-rr.h"
 #include "tcg-accel-ops-icount.h"
+#ifndef CONFIG_LATS_AARCH64
 
 #include "latx/include/latx-sigfpe-sys.h"
 #include "latx/include/latx-ras.h"
 #include "latx/include/latx-config.h"
 #include "hamt-enter.h"
 
+#endif
 /* Kick all RR vCPUs */
 void rr_kick_vcpu_thread(CPUState *unused)
 {
@@ -116,7 +118,11 @@ static void rr_wait_io_event(void)
 
     while (all_cpu_threads_idle()) {
         rr_stop_kick_timer();
+#ifdef CONFIG_LATS_AARCH64
+        qemu_cond_wait_iothread(first_cpu->halt_cond);
+#else
         qemu_cond_wait_2_iothread(first_cpu->halt_cond);
+#endif
     }
 
     rr_start_kick_timer();
@@ -174,8 +180,10 @@ static int rr_cpu_count(void)
     return cpu_count;
 }
 
+#ifndef CONFIG_LATS_AARCH64
 #include "target/i386/latx/include/latx-sys-env-init-func.h"
 
+#endif
 /*
  * In the single-threaded case each vCPU is simulated in turn. If
  * there is more than a single vCPU we create a simple timer to kick
@@ -203,6 +211,12 @@ static void *rr_cpu_thread_fn(void *arg)
     cpu_thread_signal_created(cpu);
     qemu_guest_random_seed_thread_part2(cpu->random_seed);
 
+#ifdef CONFIG_LATS_AARCH64
+    /* wait for initial kick-off after machine start */
+    while (first_cpu->stopped) {
+        qemu_cond_wait_iothread(first_cpu->halt_cond);
+
+#else
     latxs_init_rr_thread_sigfpe(cpu);
     /*latxs_init_rr_thread_sigsegv(cpu);*/
 
@@ -210,6 +224,7 @@ static void *rr_cpu_thread_fn(void *arg)
     while (first_cpu->stopped) {
         qemu_cond_wait_2_iothread(first_cpu->halt_cond);
 
+#endif
         /* process any pending work */
         CPU_FOREACH(cpu) {
             current_cpu = cpu;
@@ -223,6 +238,7 @@ static void *rr_cpu_thread_fn(void *arg)
 
     /* process any pending work */
     cpu->exit_request = 1;
+#ifndef CONFIG_LATS_AARCH64
 
     if (qemu_tcg_mode_2_lat()) {
         latx_lsenv_init(cpu->env_ptr);
@@ -230,6 +246,7 @@ static void *rr_cpu_thread_fn(void *arg)
 
     cpu_enter_hamt(cpu, HAMT_MODE_RR, cpu->cpu_index);
 
+#endif
     while (1) {
         /* Only used for icount_enabled() */
         int64_t cpu_budget = 0;
@@ -259,9 +276,11 @@ static void *rr_cpu_thread_fn(void *arg)
         }
 
         while (cpu && cpu_work_list_empty(cpu) && !cpu->exit_request) {
+#ifndef CONFIG_LATS_AARCH64
             if (qemu_tcg_mode_2_lat()) {
                 latxs_lsenv_switch(cpu->env_ptr);
             }
+#endif
             /* Store rr_current_cpu before evaluating cpu_can_run().  */
             qatomic_set_mb(&rr_current_cpu, cpu);
 

@@ -23,8 +23,10 @@
  */
 
 #include "qemu/osdep.h"
+#ifndef CONFIG_LATS_AARCH64
 #include "target/i386/latx/include/latx-options.h"
 #include "target/i386/latx/include/latx-sigrt-sys.h"
+#endif
 #include "monitor/monitor.h"
 #include "qemu/coroutine-tls.h"
 #include "qapi/error.h"
@@ -49,12 +51,14 @@
 #include "hw/boards.h"
 #include "hw/hw.h"
 #include "trace.h"
+#ifndef CONFIG_LATS_AARCH64
 
 #include "hamt-options.h"
 
 int x86_cpu_pending_interrupt(CPUState *cs, int interrupt_request);
 
 
+#endif
 #ifdef CONFIG_LINUX
 
 #include <sys/prctl.h>
@@ -412,7 +416,11 @@ static void qemu_cpu_stop(CPUState *cpu, bool exit)
     if (exit) {
         cpu_exit(cpu);
     }
+#ifdef CONFIG_LATS_AARCH64
+    qemu_cond_broadcast(&qemu_pause_cond);
+#else
     qemu_cond_broadcast_1(&qemu_pause_cond);
+#endif
 }
 
 void qemu_wait_io_event_common(CPUState *cpu)
@@ -424,11 +432,13 @@ void qemu_wait_io_event_common(CPUState *cpu)
     process_queued_cpu_work(cpu);
 }
 
+#ifndef CONFIG_LATS_AARCH64
 #ifdef CONFIG_LATX_PROFILER
 extern uint64_t latx_profile_cpu_halt_time[];
 #endif
 
 extern uint64_t qcondwait3_max;
+#endif
 void qemu_wait_io_event(CPUState *cpu)
 {
     bool slept = false;
@@ -441,6 +451,10 @@ void qemu_wait_io_event(CPUState *cpu)
             slept = true;
             qemu_plugin_vcpu_idle_cb(cpu);
         }
+#ifdef CONFIG_LATS_AARCH64
+        qemu_cond_wait(cpu->halt_cond, &qemu_global_mutex);
+    }
+#else
         qemu_cond_wait_3(cpu->halt_cond, &qemu_global_mutex, qcondwait3_max);
 	}
 #ifdef CONFIG_LATX_PROFILER
@@ -449,6 +463,7 @@ void qemu_wait_io_event(CPUState *cpu)
     qatomic_add(cpu_halt_time_ptr, (cpu_halt_ed - cpu_halt_st));
 #endif
 	
+#endif
     if (slept) {
         qemu_plugin_vcpu_resume_cb(cpu);
     }
@@ -482,7 +497,11 @@ void cpus_kick_thread(CPUState *cpu)
 
 void qemu_cpu_kick(CPUState *cpu)
 {
+#ifdef CONFIG_LATS_AARCH64
+    qemu_cond_broadcast(cpu->halt_cond);
+#else
     qemu_cond_broadcast_3(cpu->halt_cond);
+#endif
     if (cpus_accel->kick_vcpu_thread) {
         cpus_accel->kick_vcpu_thread(cpu);
     } else { /* default */
@@ -576,25 +595,33 @@ void qemu_mutex_unlock_iothread(void)
 #else
     qemu_mutex_unlock(&qemu_global_mutex);
 #endif
+#ifndef CONFIG_LATS_AARCH64
     if (option_int_opt == IRQ_CHECK_ASYNC_NOTIFY && !current_cpu) {
         lats_notify_after_iothread_unlock();
     }
+#endif
 }
 
 void qemu_cond_wait_iothread(QemuCond *cond)
 {
+#ifdef CONFIG_LATS_AARCH64
+    qemu_cond_wait(cond, &qemu_global_mutex);
+#else
     qemu_cond_wait_1(cond, &qemu_global_mutex);
 }
 
 void qemu_cond_wait_2_iothread(QemuCond *cond)
 {
     qemu_cond_wait_2(cond, &qemu_global_mutex);
+#endif
 }
 
 void qemu_cond_timedwait_iothread(QemuCond *cond, int ms)
 {
+#ifndef CONFIG_LATS_AARCH64
 		printf("%s \n", __func__);
     pthread_spin_unlock(&qemu_global_mutex.spin);
+#endif
     qemu_cond_timedwait(cond, &qemu_global_mutex, ms);
 }
 
@@ -602,14 +629,22 @@ void qemu_cond_timedwait_iothread(QemuCond *cond, int ms)
 void cpu_thread_signal_created(CPUState *cpu)
 {
     cpu->created = true;
+#ifdef CONFIG_LATS_AARCH64
+    qemu_cond_signal(&qemu_cpu_cond);
+#else
     qemu_cond_signal_1(&qemu_cpu_cond);
+#endif
 }
 
 /* signal CPU destruction */
 void cpu_thread_signal_destroyed(CPUState *cpu)
 {
     cpu->created = false;
+#ifdef CONFIG_LATS_AARCH64
+    qemu_cond_signal(&qemu_cpu_cond);
+#else
     qemu_cond_signal_1(&qemu_cpu_cond);
+#endif
 }
 
 
@@ -646,7 +681,11 @@ void pause_all_vcpus(void)
     replay_mutex_unlock();
 
     while (!all_vcpus_paused()) {
+#ifdef CONFIG_LATS_AARCH64
+        qemu_cond_wait(&qemu_pause_cond, &qemu_global_mutex);
+#else
         qemu_cond_wait_1(&qemu_pause_cond, &qemu_global_mutex);
+#endif
         CPU_FOREACH(cpu) {
             qemu_cpu_kick(cpu);
         }
@@ -721,9 +760,11 @@ void qemu_init_vcpu(CPUState *cpu)
 
     /* accelerators all implement the AccelOpsClass */
     g_assert(cpus_accel != NULL && cpus_accel->create_vcpu_thread != NULL);
+#ifndef CONFIG_LATS_AARCH64
 
     offline_cpu = cpu;
 
+#endif
     cpus_accel->create_vcpu_thread(cpu);
 
     while (!cpu->created) {

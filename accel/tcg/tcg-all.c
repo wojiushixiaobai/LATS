@@ -37,7 +37,9 @@
 #include "qemu/units.h"
 #if !defined(CONFIG_USER_ONLY)
 #include "hw/boards.h"
+#ifndef CONFIG_LATS_AARCH64
 #include "target/i386/latx/include/latx-options.h"
+#endif
 #endif
 #include "internal.h"
 
@@ -48,11 +50,13 @@ struct TCGState {
     bool one_insn_per_tb;
     int splitwx_enabled;
     unsigned long tb_size;
+#ifndef CONFIG_LATS_AARCH64
     int tcg_exec_mode;
     bool mtcc_enabled;
     int tcg_flush_mode;
     bool fast_mmu_enabled;
     int cc_n_regions;
+#endif
 };
 typedef struct TCGState TCGState;
 
@@ -94,6 +98,15 @@ static void tcg_accel_instance_init(Object *obj)
     TCGState *s = TCG_STATE(obj);
 
     s->mttcg_enabled = default_mttcg_enabled();
+#ifdef CONFIG_LATS_AARCH64
+
+    /* If debugging enabled, default "auto on", otherwise off. */
+#if defined(CONFIG_DEBUG_TCG) && !defined(CONFIG_USER_ONLY)
+    s->splitwx_enabled = -1;
+#else
+    s->splitwx_enabled = 0;
+#endif
+#else
 #if !defined(CONFIG_LATX_RR)
     s->mttcg_enabled = true;
 #endif
@@ -119,9 +132,14 @@ static void tcg_accel_instance_init(Object *obj)
     s->fast_mmu_enabled = 0;
 
     s->cc_n_regions = 0;
+#endif
 }
 
 bool mttcg_enabled;
+#ifdef CONFIG_LATS_AARCH64
+bool one_insn_per_tb;
+
+#else
 bool mtcc_enabled;
 bool fast_mmu_enabled;
 bool one_insn_per_tb;
@@ -132,6 +150,7 @@ bool tcg_flush_mode_1_full;
 bool tcg_flush_mode_2_fifo;
 int tcg_cc_n_regions;
 
+#endif
 static int tcg_init_machine(MachineState *ms)
 {
     TCGState *s = TCG_STATE(current_accel());
@@ -143,6 +162,7 @@ static int tcg_init_machine(MachineState *ms)
 
     tcg_allowed = true;
     mttcg_enabled = s->mttcg_enabled;
+#ifndef CONFIG_LATS_AARCH64
 #if !defined(CONFIG_LATX_RR)
     mttcg_enabled = true;
 #endif
@@ -195,6 +215,7 @@ static int tcg_init_machine(MachineState *ms)
 #endif
 #endif
 
+#endif
     page_init();
     tb_htable_init();
     tcg_init(s->tb_size * MiB, s->splitwx_enabled, max_cpus);
@@ -204,6 +225,9 @@ static int tcg_init_machine(MachineState *ms)
      * There's no guest base to take into account, so go ahead and
      * initialize the prologue now.
      */
+#ifdef CONFIG_LATS_AARCH64
+    tcg_prologue_init(tcg_ctx);
+#else
     if (qemu_tcg_mtcc_enabled()) {
         for (int i = 0; i < MTCC_NR; ++i) {
 #ifdef CONFIG_LATX_PRINT
@@ -216,8 +240,10 @@ static int tcg_init_machine(MachineState *ms)
         tcg_prologue_init(tcg_ctx);
     }
 #endif
+#endif
 
     return 0;
+#ifndef CONFIG_LATS_AARCH64
 }
 
 static char *tcg_get_mode(Object *obj, Error **errp)
@@ -278,6 +304,7 @@ static void tcg_set_flush(Object *obj, const char *value, Error **errp)
     } else {
         error_setg(errp, "Invalid 'flush' setting %s", value);
     }
+#endif
 }
 
 static char *tcg_get_thread(Object *obj, Error **errp)
@@ -334,6 +361,7 @@ static void tcg_set_tb_size(Object *obj, Visitor *v,
     s->tb_size = value;
 }
 
+#ifndef CONFIG_LATS_AARCH64
 static void tcg_get_ccn(Object *obj, Visitor *v,
                         const char *name, void *opaque,
                         Error **errp)
@@ -385,6 +413,7 @@ static void tcg_set_fast_mmu(Object *obj, bool value, Error **errp)
     s->fast_mmu_enabled = value;
 }
 
+#endif
 static bool tcg_get_splitwx(Object *obj, Error **errp)
 {
     TCGState *s = TCG_STATE(obj);
@@ -438,6 +467,7 @@ static void tcg_accel_class_init(ObjectClass *oc, void *data)
                                   tcg_get_thread,
                                   tcg_set_thread);
 
+#ifndef CONFIG_LATS_AARCH64
     object_class_property_add_str(oc, "mode",
                                   tcg_get_mode,
                                   tcg_set_mode);
@@ -456,17 +486,20 @@ static void tcg_accel_class_init(ObjectClass *oc, void *data)
     object_class_property_set_description(oc, "fastmmu",
         "fast mmu transalte");
 
+#endif
     object_class_property_add(oc, "tb-size", "int",
         tcg_get_tb_size, tcg_set_tb_size,
         NULL, NULL);
     object_class_property_set_description(oc, "tb-size",
         "TCG translation block cache size");
+#ifndef CONFIG_LATS_AARCH64
 
     object_class_property_add(oc, "ccn", "int",
         tcg_get_ccn, tcg_set_ccn, NULL, NULL);
     object_class_property_set_description(oc, "ccn",
         "code cache n regions");
 
+#endif
     object_class_property_add_bool(oc, "split-wx",
         tcg_get_splitwx, tcg_set_splitwx);
     object_class_property_set_description(oc, "split-wx",
