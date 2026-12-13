@@ -2,18 +2,19 @@
 """Compare AArch64 TB entry states with and without LATA integer lowering."""
 
 import os
+import random
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
-from itertools import zip_longest
+from itertools import product, zip_longest
 from pathlib import Path
 
 
 def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
-              cmpbr=False):
+              cmpbr=False, vectors=False):
     log = kernel.with_suffix(".log")
     env = os.environ.copy()
     env.pop("LATS_AARCH64_LATA", None)
@@ -27,6 +28,9 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     if step:
         options[1] += ",one-insn-per-tb=on"
     marker = b"State OK"
+    if vectors:
+        options = ["-accel", "tcg", "-d", "op_opt"]
+        marker = b"NZCV OK"
     if thread:
         options = ["-accel", f"tcg,thread={thread}", "-smp", "2",
                    "-d", "op_opt"]
@@ -56,6 +60,9 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                 for op in (["sub"] if thread else ["add", "sub"])}
     if ops != expected:
         sys.exit(f"{lbt=} {thread=} {ops=} {expected=}")
+
+    if vectors:
+        return
 
     # Only adjacent CMP can branch directly on its two inputs.
     if not thread:
@@ -113,12 +120,47 @@ if not shutil.which("clang") or not shutil.which("ld.lld"):
 
 
 def build_guest(kernel, name):
-    source = Path(__file__).with_name(name)
+    source = Path(__file__).resolve().with_name(name)
     subprocess.run(
         ["clang", "--target=aarch64-none-elf", "-nostdlib", "-fuse-ld=lld",
          "-Wl,-Ttext=0x40080000", str(source), "-o", str(kernel)],
-        check=True, timeout=10,
+        cwd=kernel.parent, check=True, timeout=10,
     )
+
+
+def arithmetic(lhs, rhs, bits, sub):
+    modulus = 1 << bits
+    sign = modulus >> 1
+    a, b = lhs % modulus, rhs % modulus
+    result = (a - b if sub else a + b) % modulus
+    carry = a >= b if sub else a + b >= modulus
+    # Overflow means the exact signed result is outside the signed range.
+    sa, sb = (a ^ sign) - sign, (b ^ sign) - sign
+    exact = sa - sb if sub else sa + sb
+    overflow = not -sign <= exact < sign
+    flags = ((result >= sign) << 31 | (result == 0) << 30 |
+             carry << 29 | overflow << 28)
+    return result, flags
+
+
+def build_vectors(path):
+    edges = [0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff,
+             1 << 32, (1 << 63) - 1, 1 << 63, (1 << 64) - 2, (1 << 64) - 1]
+    rng = random.Random(0xA64)
+    pairs = list(product(edges, repeat=2))
+    pairs.extend((rng.getrandbits(64), rng.getrandbits(64))
+                 for _ in range(1024))
+    with path.open("wb") as out:
+        for index, (a, b) in enumerate(pairs):
+            # The guest consumes two inputs, four result/NZCV pairs and
+            # a NUL-terminated diagnostic for the first mismatching input.
+            values = [a, b]
+            for bits in (32, 64):
+                for sub in (False, True):
+                    values.extend(arithmetic(a, b, bits, sub))
+            msg = f"#{index} {a:016x} {b:016x}\n".encode()
+            out.write(struct.pack("<10Q48s", *values, msg))
+    return len(pairs)
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -147,3 +189,8 @@ with tempfile.TemporaryDirectory() as directory:
                 run_guest(kernel, enabled, thread, lbt=lbt, cmpbr=cmpbr)
                 print(f"{thread=} {enabled=} {lbt=} {cmpbr=} "
                       "64 patches verified")
+    count = build_vectors(kernel.with_name("nzcv.bin"))
+    build_guest(kernel, "lata-nzcv-a64.S")
+    for lbt in (False, True):
+        run_guest(kernel, False, lbt=lbt, vectors=True)
+        print(f"{lbt=} {count * 4} arithmetic results and NZCV verified")

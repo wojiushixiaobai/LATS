@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+.global _start
+_start:
+	adr	x10, vectors
+	adr	x11, vectors_end
+next:
+	ldp	x0, x1, [x10]
+	/* Compare the full X register even after a W write. */
+	.macro	check op, dst, lhs, rhs, offset
+	\op	\dst, \lhs, \rhs
+	mrs	x3, nzcv
+	ldp	x4, x5, [x10, #\offset]
+	eor	x4, x4, x2
+	eor	x5, x5, x3
+	orr	x4, x4, x5
+	cbnz	x4, failed
+	.endm
+	check	adds, w2, w0, w1, 16
+	check	subs, w2, w0, w1, 32
+	check	adds, x2, x0, x1, 48
+	check	subs, x2, x0, x1, 64
+	add	x10, x10, #128
+	eor	x4, x10, x11
+	cbnz	x4, next
+	adr	x1, message
+	adr	x6, success
+	b	report
+failed:
+	add	x1, x10, #80
+	adr	x6, failure
+report:
+	mov	x0, #4
+	hlt	#0xf000
+	mov	x0, #0x18
+	mov	x1, x6
+	hlt	#0xf000
+.balign 8
+success: .quad 0x20026, 0
+failure: .quad 0x20026, 1
+message: .asciz "NZCV OK\n"
+.balign 8
+vectors:
+	.incbin "nzcv.bin"
+vectors_end:
