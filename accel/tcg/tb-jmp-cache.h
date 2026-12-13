@@ -12,21 +12,7 @@
 #define TB_JMP_CACHE_BITS 12
 #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
 
-#ifdef CONFIG_LATS_AARCH64
-/*
- * Accessed in parallel; all accesses to 'tb' must be atomic.
- * For CF_PCREL, accesses to 'pc' must be protected by a
- * load_acquire/store_release to 'tb'.
- */
-struct CPUJumpCache {
-    struct rcu_head rcu;
-    struct {
-        TranslationBlock *tb;
-        vaddr pc;
-    } array[TB_JMP_CACHE_SIZE];
-};
-
-#else
+#ifdef CONFIG_LATS_X86_64
 /*
  * LATX CS64 compact shadow entry.  tcptr == NULL denotes an empty entry.
  * The cache is per-CPU, so its generated lookup needs no memory barrier.
@@ -73,5 +59,19 @@ struct CPUJumpCache {
     CPUJumpCacheEntry array[];
 };
 #endif
+#else
+/*
+ * Accessed in parallel; all accesses to 'tb' must be atomic.
+ * For CF_PCREL, accesses to 'pc' must be protected by a
+ * load_acquire/store_release to 'tb'.
+ */
+struct CPUJumpCache {
+    struct rcu_head rcu;
+    struct {
+        TranslationBlock *tb;
+        vaddr pc;
+    } array[TB_JMP_CACHE_SIZE];
+};
+
 #endif
 #endif /* ACCEL_TCG_TB_JMP_CACHE_H */

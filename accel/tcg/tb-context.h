@@ -23,11 +23,11 @@
 #include "qemu/thread.h"
 #include "qemu/qht.h"
 
-#ifdef CONFIG_LATS_AARCH64
-#define CODE_GEN_HTABLE_BITS     15
-#else
+#ifdef CONFIG_LATS_X86_64
 //#define CODE_GEN_HTABLE_BITS     15
 #define CODE_GEN_HTABLE_BITS     22
+#else
+#define CODE_GEN_HTABLE_BITS     15
 #endif
 #define CODE_GEN_HTABLE_SIZE     (1 << CODE_GEN_HTABLE_BITS)
 
@@ -35,18 +35,18 @@ typedef struct TBContext TBContext;
 
 struct TBContext {
 
-#ifdef CONFIG_LATS_AARCH64
-    struct qht htable;
-
-#else
+#ifdef CONFIG_LATS_X86_64
     struct qht htable[MTCC_NR];
     int n;
+
+#else
+    struct qht htable;
 
 #endif
     /* statistics */
     unsigned tb_flush_count;
     unsigned tb_phys_invalidate_count;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
     uint32_t tb_flush_count_mtcc[MTCC_NR];
     uint32_t tb_phys_invalidate_count_mtcc[MTCC_NR];
@@ -54,7 +54,7 @@ struct TBContext {
 };
 
 extern TBContext tb_ctx;
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 /* Selected before vCPUs start; options remain fixed for the process. */
 extern void *(*tb_qht_lookup)(const struct qht *, const void *, uint32_t,
                              qht_lookup_func_t);

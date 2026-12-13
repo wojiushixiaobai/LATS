@@ -8,7 +8,7 @@
 
 #ifndef ACCEL_TCG_INTERNAL_H
 #define ACCEL_TCG_INTERNAL_H
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 
 void tcg_alloc_jump_caches(CPUJumpCache **jc, struct LatxNJC **njc);
 void tcg_free_jump_caches(CPUJumpCache *jc, struct LatxNJC *njc);
@@ -58,30 +58,25 @@ static inline void tb_lock_page1(tb_page_addr_t p0, tb_page_addr_t p1)
     page_protect(p1);
 }
 
-#ifdef CONFIG_LATS_AARCH64
-static inline void tb_unlock_page1(tb_page_addr_t p0, tb_page_addr_t p1) { }
-static inline void tb_unlock_pages(TranslationBlock *tb) { }
-#else
+#ifdef CONFIG_LATS_X86_64
 static inline bool tb_page_locked(tb_page_addr_t paddr) { g_assert_not_reached(); return false;}
 static inline bool tb_trylock_page0(tb_page_addr_t addr) { return false; }
 static inline void tb_unlock_page0(tb_page_addr_t paddr) {  }
-static inline void tb_unlock_page1(tb_page_addr_t p0, tb_page_addr_t p1) { }
-static inline void tb_unlock_pages(TranslationBlock *tb) { }
 static inline void tb_unlock_ctx_pages(int reset) { }
 #endif
+static inline void tb_unlock_page1(tb_page_addr_t p0, tb_page_addr_t p1) { }
+static inline void tb_unlock_pages(TranslationBlock *tb) { }
 #else
-#ifdef CONFIG_LATS_AARCH64
 void tb_lock_page0(tb_page_addr_t);
-#else
+#ifdef CONFIG_LATS_X86_64
 bool tb_page_locked(tb_page_addr_t paddr);
-void tb_lock_page0(tb_page_addr_t);
 bool tb_trylock_page0(tb_page_addr_t);
 void tb_unlock_page0(tb_page_addr_t paddr);
 #endif
 void tb_lock_page1(tb_page_addr_t, tb_page_addr_t);
 void tb_unlock_page1(tb_page_addr_t, tb_page_addr_t);
 void tb_unlock_pages(TranslationBlock *);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 void tb_unlock_ctx_pages(int reset);
 void unlock_page(uint64_t addr);
 #endif
@@ -92,18 +87,18 @@ void tb_invalidate_phys_range_fast(ram_addr_t ram_addr,
                                    unsigned size,
                                    uintptr_t retaddr);
 G_NORETURN void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 void page_print_tb(uint64_t page);
 #endif
 #endif /* CONFIG_SOFTMMU */
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 int get_max_insns(int cflags);
 #endif
 TranslationBlock *tb_gen_code(CPUState *cpu, vaddr pc,
                               uint64_t cs_base, uint32_t flags,
                               int cflags);
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 TranslationBlock *lat_tb_gen_code(CPUState *cpu, vaddr pc,
         uint64_t cs_base, uint32_t flags, int cflags);
 TranslationBlock *lat_tb_gen_code_locked(CPUState *cpu,
@@ -132,9 +127,7 @@ int latx_setjmp_gen_code(CPUState *cpu,
 void page_init(void);
 void tb_htable_init(void);
 void tb_reset_jump(TranslationBlock *tb, int n);
-#ifdef CONFIG_LATS_AARCH64
-TranslationBlock *tb_link_page(TranslationBlock *tb);
-#else
+#ifdef CONFIG_LATS_X86_64
 void unlink_old_dest(TranslationBlock *tb, TranslationBlock *dest, int n_orig);
 TranslationBlock *tb_link_page(TranslationBlock *tb, bool keep_private);
 TranslationBlock *aot_tb_link_page(TranslationBlock *tb, bool keep_hras_private);
@@ -143,6 +136,8 @@ TranslationBlock *aot_tb_replace_page(TranslationBlock *tb,
                                      TranslationBlock *expected);
 #endif
 TranslationBlock *aot_tb_relink_page(TranslationBlock *tb);
+#else
+TranslationBlock *tb_link_page(TranslationBlock *tb);
 #endif
 bool tb_invalidate_phys_page_unwind(tb_page_addr_t addr, uintptr_t pc);
 void cpu_restore_state_from_tb(CPUState *cpu, TranslationBlock *tb,
@@ -199,16 +194,7 @@ extern bool one_insn_per_tb;
  * If tcg_req_mo indicates a barrier for @type is required
  * for the guest memory model, issue a host memory barrier.
  */
-#ifdef CONFIG_LATS_AARCH64
-#define cpu_req_mo(type)          \
-    do {                          \
-        if (tcg_req_mo(type)) {   \
-            smp_mb();             \
-        }                         \
-    } while (0)
-
-#else
-#ifdef CONFIG_LATX_OPT
+#if defined(CONFIG_LATS_X86_64) && defined(CONFIG_LATX_OPT)
 #define cpu_req_mo(type)          \
     do {                          \
     } while (0)
@@ -221,6 +207,7 @@ extern bool one_insn_per_tb;
     } while (0)
 #endif
 
+#ifdef CONFIG_LATS_X86_64
 uint64_t get_page_aot_mesage(tb_page_addr_t addr);
 void set_page_aot_mesage(tb_page_addr_t addr, uint8_t flags, vaddr gva);
 

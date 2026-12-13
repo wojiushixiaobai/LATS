@@ -24,7 +24,7 @@
 #include "exec/exec-all.h"
 #include "qemu/xxhash.h"
 #include "tb-jmp-cache.h"
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 #include "lats/aot-format.h"
 #include "hamt-dmw.h"
 #include "hamt-options.h"
@@ -41,10 +41,10 @@
 #define TB_JMP_ADDR_MASK (TB_JMP_PAGE_SIZE - 1)
 #define TB_JMP_PAGE_MASK (TB_JMP_CACHE_SIZE - TB_JMP_PAGE_SIZE)
 
-#ifdef CONFIG_LATS_AARCH64
-static inline unsigned int tb_jmp_cache_hash_page(vaddr pc)
-#else
+#ifdef CONFIG_LATS_X86_64
 static inline unsigned int tb_jmp_cache_hash_page_legacy(vaddr pc)
+#else
+static inline unsigned int tb_jmp_cache_hash_page(vaddr pc)
 #endif
 {
     vaddr tmp;
@@ -52,10 +52,10 @@ static inline unsigned int tb_jmp_cache_hash_page_legacy(vaddr pc)
     return (tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK;
 }
 
-#ifdef CONFIG_LATS_AARCH64
-static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
-#else
+#ifdef CONFIG_LATS_X86_64
 static inline unsigned int tb_jmp_cache_hash_legacy(vaddr pc)
+#else
+static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
 #endif
 {
     vaddr tmp;
@@ -67,10 +67,10 @@ static inline unsigned int tb_jmp_cache_hash_legacy(vaddr pc)
 #else
 
 /* In user-mode we can get better hashing because we do not have a TLB */
-#ifdef CONFIG_LATS_AARCH64
-static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
-#else
+#ifdef CONFIG_LATS_X86_64
 static inline unsigned int tb_jmp_cache_hash_legacy(vaddr pc)
+#else
+static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
 #endif
 {
     return (pc ^ (pc >> TB_JMP_CACHE_BITS)) & (TB_JMP_CACHE_SIZE - 1);
@@ -78,7 +78,7 @@ static inline unsigned int tb_jmp_cache_hash_legacy(vaddr pc)
 
 #endif /* CONFIG_SOFTMMU */
 
-#ifndef CONFIG_LATS_AARCH64
+#ifdef CONFIG_LATS_X86_64
 static inline unsigned int tb_jmp_cache_hash_page(vaddr pc)
 {
 #ifdef CONFIG_SOFTMMU
@@ -349,20 +349,19 @@ static inline
 uint32_t tb_hash_func(tb_page_addr_t phys_pc, vaddr pc,
                       uint32_t flags, uint64_t flags2, uint32_t cf_mask)
 {
-#ifdef CONFIG_LATS_AARCH64
-    return qemu_xxhash8(phys_pc, pc, flags2, flags, cf_mask);
-}
-
-#else
+#ifdef CONFIG_LATS_X86_64
     return phys_pc ^ (pc >> 32) ^ flags2 ^ flags ^ cf_mask;
 }
+#else
+    return qemu_xxhash8(phys_pc, pc, flags2, flags, cf_mask);
+}
+#endif
+#ifdef CONFIG_LATS_X86_64
 TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
                                           uint64_t cs_base, uint32_t flags,
                                           uint32_t cflags);
 TranslationBlock *aot_tb_lookup(CPUState *cpu, vaddr pc,
                                           uint64_t cs_base, uint32_t flags,
                                           uint32_t cflags);
-
-
 #endif
 #endif
