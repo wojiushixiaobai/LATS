@@ -58,8 +58,10 @@
 #ifdef CONFIG_USER_ONLY
 #include "exec/user/guest-base.h"
 #endif
+#ifndef CONFIG_LATS_AARCH64
 #include "target/i386/latx/include/latx-options.h"
 
+#endif
 /* Forward declarations for functions declared in tcg-target.c.inc and
    used here. */
 static void tcg_target_init(TCGContext *s);
@@ -225,20 +227,34 @@ static TCGAtomAlign atom_and_align_for_opc(TCGContext *s, MemOp opc,
                                            MemOp host_atom, bool allow_two_ops)
     __attribute__((unused));
 
+#ifdef CONFIG_LATS_AARCH64
+TCGContext tcg_init_ctx;
+__thread TCGContext *tcg_ctx;
+
+#else
 TCGContext tcg_init_ctx[MTCC_NR];
 __thread TCGContext *tcg_ctx;
 __thread TCGContext *tcg_ctx_mtcc[MTCC_NR];
 
+#endif
 TCGContext **tcg_ctxs;
 unsigned int tcg_cur_ctxs;
 unsigned int tcg_max_ctxs;
 TCGv_env cpu_env = 0;
+#ifdef CONFIG_LATS_AARCH64
+const void *tcg_code_gen_epilogue;
+#else
 const void *tcg_code_gen_epilogue[MTCC_NR];
+#endif
 uintptr_t tcg_splitwx_diff;
 
 #ifndef CONFIG_TCG_INTERPRETER
+#ifdef CONFIG_LATS_AARCH64
+tcg_prologue_fn *tcg_qemu_tb_exec;
+#else
 tcg_prologue_fn *tcg_qemu_tb_exec[MTCC_NR];
 tcg_prologue_fn2 *tcg_qemu_tb_exec2[MTCC_NR];
+#endif
 #endif
 
 static TCGRegSet tcg_target_available_regs[TCG_TYPE_COUNT];
@@ -763,17 +779,33 @@ static void alloc_tcg_plugin_context(TCGContext *s)
 #ifdef CONFIG_USER_ONLY
 void tcg_register_thread(void)
 {
+#ifdef CONFIG_LATS_AARCH64
+    tcg_ctx = &tcg_init_ctx;
+#else
     tcg_ctx = tcg_init_ctx;
     for (unsigned i = 0; i < MTCC_NR; i++) {
         tcg_ctx_mtcc[i] = &tcg_init_ctx[i];
     }
+#endif
 }
 #else
+#ifdef CONFIG_LATS_AARCH64
+void tcg_register_thread(void)
+#else
 static TCGContext *__thread_alloc_tcg_ctx(uint32_t mtcc_id, unsigned int m)
+#endif
 {
     TCGContext *s = g_malloc(sizeof(*s));
     unsigned int i, n;
 
+#ifdef CONFIG_LATS_AARCH64
+    *s = tcg_init_ctx;
+
+    /* Relink mem_base.  */
+    for (i = 0, n = tcg_init_ctx.nb_globals; i < n; ++i) {
+        if (tcg_init_ctx.temps[i].mem_base) {
+            ptrdiff_t b = tcg_init_ctx.temps[i].mem_base - tcg_init_ctx.temps;
+#else
     *s = tcg_init_ctx[mtcc_id];
     assert(s->mtcc_id == mtcc_id);
 
@@ -782,6 +814,7 @@ static TCGContext *__thread_alloc_tcg_ctx(uint32_t mtcc_id, unsigned int m)
         if (tcg_init_ctx[mtcc_id].temps[i].mem_base) {
             ptrdiff_t b = tcg_init_ctx[mtcc_id].temps[i].mem_base -
                           tcg_init_ctx[mtcc_id].temps;
+#endif
             tcg_debug_assert(b >= 0 && b < n);
             s->temps[i].mem_base = &s->temps[b];
         }
@@ -792,11 +825,18 @@ static TCGContext *__thread_alloc_tcg_ctx(uint32_t mtcc_id, unsigned int m)
     g_assert(n < tcg_max_ctxs);
     qatomic_set(&tcg_ctxs[n], s);
 
+#ifdef CONFIG_LATS_AARCH64
+    if (n > 0) {
+#else
     if (n > (m-1)) {
+#endif
         alloc_tcg_plugin_context(s);
         tcg_region_initial_alloc(s);
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    tcg_ctx = s;
+#else
     return s;
 }
 void tcg_register_thread(void)
@@ -811,6 +851,7 @@ void tcg_register_thread(void)
     }
 
     tcg_ctx = tcg_ctx_mtcc[0];
+#endif
 }
 #endif /* !CONFIG_USER_ONLY */
 
@@ -1301,7 +1342,11 @@ static TCGTemp *tcg_global_reg_new_internal(TCGContext *s, TCGType type,
 
 static void tcg_context_init(unsigned max_cpus)
 {
+#ifdef CONFIG_LATS_AARCH64
+    TCGContext *s = &tcg_init_ctx;
+#else
     TCGContext *s = &tcg_init_ctx[0];
+#endif
     int op, total_args, n, i;
     TCGOpDef *def;
     TCGArgConstraint *args_ct;
@@ -1309,9 +1354,11 @@ static void tcg_context_init(unsigned max_cpus)
 
     memset(s, 0, sizeof(*s));
     s->nb_globals = 0;
+#ifndef CONFIG_LATS_AARCH64
 
     s->mtcc_id = 0;
 
+#endif
     /* Count total number of arguments and allocate the corresponding
        space */
     total_args = 0;
@@ -1357,6 +1404,9 @@ static void tcg_context_init(unsigned max_cpus)
 
     alloc_tcg_plugin_context(s);
 
+#ifdef CONFIG_LATS_AARCH64
+    tcg_ctx = s;
+#else
     n = qemu_tcg_mtcc_enabled() ? MTCC_NR : 1;
     for (int i = 1; i < n; ++i) {
         tcg_init_ctx[i] = *s;
@@ -1367,6 +1417,7 @@ static void tcg_context_init(unsigned max_cpus)
 
     tcg_ctx = s;
     tcg_ctx_mtcc[0] = s;
+#endif
     /*
      * In user-mode we simply share the init context among threads, since we
      * use a single region. See the documentation tcg_region_init() for the
@@ -1378,8 +1429,13 @@ static void tcg_context_init(unsigned max_cpus)
     tcg_cur_ctxs = 1;
     tcg_max_ctxs = 1;
 #else
+#ifdef CONFIG_LATS_AARCH64
+    tcg_max_ctxs = max_cpus;
+    tcg_ctxs = g_new0(TCGContext *, max_cpus);
+#else
     tcg_max_ctxs = max_cpus * (qemu_tcg_mtcc_enabled()?MTCC_NR:1);
     tcg_ctxs = g_new0(TCGContext *, max_cpus * (qemu_tcg_mtcc_enabled()?MTCC_NR:1));
+#endif
 #endif
 
     tcg_debug_assert(!tcg_regset_test_reg(s->reserved_regs, TCG_AREG0));
@@ -1393,6 +1449,22 @@ void tcg_init(size_t tb_size, int splitwx, unsigned max_cpus)
     tcg_region_init(tb_size, splitwx, max_cpus);
 }
 
+#ifdef CONFIG_LATS_AARCH64
+/*
+ * Allocate TBs right before their corresponding translated code, making
+ * sure that TBs and code are on different cache lines.
+ */
+TranslationBlock *tcg_tb_alloc(TCGContext *s)
+{
+    uintptr_t align = qemu_icache_linesize;
+    TranslationBlock *tb;
+    void *next;
+
+ retry:
+    tb = (void *)ROUND_UP((uintptr_t)s->code_gen_ptr, align);
+    next = (void *)ROUND_UP((uintptr_t)(tb + 1), align);
+
+#else
 #ifdef CONFIG_LATX_TU
 static struct separated_data s_data[MTCC_NR];
 
@@ -1446,6 +1518,7 @@ static TranslationBlock *tcg_tb_alloc_sptb(TCGContext *s, bool tu)
  retry:
     next = (void *)ROUND_UP((uintptr_t)s->code_gen_ptr, CODE_GEN_ALIGN);
 
+#endif
     if (unlikely(next > s->code_gen_highwater)) {
         if (tcg_region_alloc(s)) {
             return NULL;
@@ -1454,6 +1527,11 @@ static TranslationBlock *tcg_tb_alloc_sptb(TCGContext *s, bool tu)
     }
     qatomic_set(&s->code_gen_ptr, next);
     s->data_gen_ptr = NULL;
+#ifdef CONFIG_LATS_AARCH64
+    return tb;
+}
+
+#else
 #ifdef CONFIG_LATX_TU
     if (private_s_data) {
         tb->s_data = (void *)((uintptr_t)tb + (uintptr_t)sizeof(struct TranslationBlock));
@@ -1578,6 +1656,7 @@ TranslationBlock *tcg_tb_alloc_full(TCGContext *s)
 #include "hamt-options.h"
 #include "hamt-dmw.h"
 
+#endif
 void tcg_prologue_init(TCGContext *s)
 {
     size_t prologue_size;
@@ -1586,9 +1665,15 @@ void tcg_prologue_init(TCGContext *s)
     s->code_buf = s->code_gen_ptr;
     s->data_gen_ptr = NULL;
 
+#ifndef CONFIG_LATS_AARCH64
     uint32_t mtcc_id = s->mtcc_id;
+#endif
 #ifndef CONFIG_TCG_INTERPRETER
+#ifdef CONFIG_LATS_AARCH64
+    tcg_qemu_tb_exec = (tcg_prologue_fn *)tcg_splitwx_to_rx(s->code_ptr);
+#else
     tcg_qemu_tb_exec[mtcc_id] = (tcg_prologue_fn *)tcg_splitwx_to_rx(s->code_ptr);
+#endif
 #endif
 
 #ifdef TCG_TARGET_NEED_POOL_LABELS
@@ -1597,6 +1682,10 @@ void tcg_prologue_init(TCGContext *s)
 
     qemu_thread_jit_write();
     /* Generate the prologue.  */
+#ifdef CONFIG_LATS_AARCH64
+    tcg_target_qemu_prologue(s);
+
+#else
     if (qemu_tcg_mode_1_tcg()) {
         tcg_target_qemu_prologue(s);
     } else if (qemu_tcg_mode_2_lat()) {
@@ -1614,6 +1703,7 @@ void tcg_prologue_init(TCGContext *s)
     }
 
 
+#endif
 #ifdef TCG_TARGET_NEED_POOL_LABELS
     /* Allow the prologue to put e.g. guest_base into a pool entry.  */
     {
@@ -1668,7 +1758,11 @@ void tcg_prologue_init(TCGContext *s)
      * For tci, we use NULL as the signal to return from the interpreter,
      * so skip this check.
      */
+#ifdef CONFIG_LATS_AARCH64
+    tcg_debug_assert(tcg_code_gen_epilogue != NULL);
+#else
     //tcg_debug_assert(tcg_code_gen_epilogue != NULL);
+#endif
 #endif
 
     tcg_region_prologue_set(s);

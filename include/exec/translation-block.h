@@ -35,6 +35,12 @@ typedef ram_addr_t tb_page_addr_t;
  */
 struct tb_tc {
     const void *ptr;    /* pointer to the translated code */
+#ifdef CONFIG_LATS_AARCH64
+    size_t size;
+};
+
+struct TranslationBlock {
+#else
 #if defined(CONFIG_LATX_TCG_MODE) || defined(CONFIG_TCG_REGION_TREE_ENABLE)
     size_t size;
 #endif
@@ -259,6 +265,7 @@ typedef struct TBNextData {
 
 struct TranslationBlock {
     /* ------ The first cacheline ------ */
+#endif
     /*
      * Guest PC corresponding to this block.  This must be the true
      * virtual address.  Therefore e.g. x86 stores EIP + CS_BASE, and
@@ -273,6 +280,7 @@ struct TranslationBlock {
      * deposited into the "current" PC.
      */
     vaddr pc;
+#ifndef CONFIG_LATS_AARCH64
     struct tb_tc tc;
     unsigned long hva;
 
@@ -280,6 +288,7 @@ struct TranslationBlock {
     IntervalTreeNode itree;
 #endif
 
+#endif
     /*
      * Target-specific data associated with the TranslationBlock, e.g.:
      * x86: the original user, the Code Segment virtual base,
@@ -287,6 +296,32 @@ struct TranslationBlock {
      * s390x: instruction data for EXECUTE,
      * sparc: the next pc of the instruction queue (for delay slots).
      */
+#ifdef CONFIG_LATS_AARCH64
+    uint64_t cs_base;
+
+    uint32_t flags; /* flags defining in which context the code was generated */
+    uint32_t cflags;    /* compile flags */
+
+/* Note that TCG_MAX_INSNS is 512; we validate this match elsewhere. */
+#define CF_COUNT_MASK    0x000001ff
+#define CF_NO_GOTO_TB    0x00000200 /* Do not chain with goto_tb */
+#define CF_NO_GOTO_PTR   0x00000400 /* Do not chain with goto_ptr */
+#define CF_SINGLE_STEP   0x00000800 /* gdbstub single-step in effect */
+#define CF_LAST_IO       0x00008000 /* Last insn may be an IO access.  */
+#define CF_MEMI_ONLY     0x00010000 /* Only instrument memory ops */
+#define CF_USE_ICOUNT    0x00020000
+#define CF_INVALID       0x00040000 /* TB is stale. Set with @jmp_lock held */
+#define CF_PARALLEL      0x00080000 /* Generate code for a parallel context */
+#define CF_NOIRQ         0x00100000 /* Generate an uninterruptible TB */
+#define CF_PCREL         0x00200000 /* Opcodes in TB are PC-relative */
+#define CF_CLUSTER_MASK  0xff000000 /* Top 8 bits are cluster ID */
+#define CF_CLUSTER_SHIFT 24
+
+    /*
+     * Above fields used for comparing
+     */
+
+#else
 #if defined(CONFIG_LATX_TCG_MODE)
     uint64_t cs_base;
 #else
@@ -299,15 +334,52 @@ struct TranslationBlock {
     uint32_t ras_tp_cold_offset;
 #endif
     int label_pos_nocheck; /* entry without interrupt check */
+#endif
     /* size of target code for this block (1 <= size <= TARGET_PAGE_SIZE) */
     uint16_t size;
     uint16_t icount;
+#ifdef CONFIG_LATS_AARCH64
+
+    struct tb_tc tc;
+
+    /*
+     * Track tb_page_addr_t intervals that intersect this TB.
+     * For user-only, the virtual addresses are always contiguous,
+     * and we use a unified interval tree.  For system, we use a
+     * linked list headed in each PageDesc.  Within the list, the lsb
+     * of the previous pointer tells the index of page_next[], and the
+     * list is protected by the PageDesc lock(s).
+     */
+#ifdef CONFIG_USER_ONLY
+    IntervalTreeNode itree;
+#else
+    uintptr_t page_next[2];
+    tb_page_addr_t page_addr[2];
+#endif
+
+    /* jmp_lock placed here to fill a 4-byte hole. Its documentation is below */
+    QemuSpin jmp_lock;
+
+    /* The following data are used to directly call another TB from
+     * the code of this one. This can be done either by emitting direct or
+     * indirect native jump instructions. These jumps are reset so that the TB
+     * just continues its execution. The TB can be linked to another one by
+     * setting one of the jump targets (or patching the jump instruction). Only
+     * two of such jumps are supported.
+     */
+#define TB_JMP_OFFSET_INVALID 0xffff /* indicates no jump generated */
+    uint16_t jmp_reset_offset[2]; /* offset of original jump target */
+    uint16_t jmp_insn_offset[2];  /* offset of direct jump insn */
+    uintptr_t jmp_target_addr[2]; /* target address */
+
+#else
     tb_page_addr_t page_addr[2];
 
     /* ------ The second cacheline ------ */
     uint32_t misc_flags;
     /* jmp_lock placed here to fill a 4-byte hole. Its documentation is below */
     QemuSpin jmp_lock;
+#endif
     /*
      * Each TB has a NULL-terminated list (jmp_list_head) of incoming jumps.
      * Each TB can have two outgoing jumps, and therefore can participate
@@ -328,6 +400,13 @@ struct TranslationBlock {
     uintptr_t jmp_list_head;
     uintptr_t jmp_list_next[2];
     uintptr_t jmp_dest[2];
+#ifdef CONFIG_LATS_AARCH64
+};
+
+/* The alignment given to TranslationBlock during allocation. */
+#define CODE_GEN_ALIGN  16
+
+#else
 #ifdef CONFIG_LATX_TU
     struct separated_data *s_data;
     /* Software RAS link state is required for every regular TB. */
@@ -563,4 +642,5 @@ typedef struct TBMini {
 /* The alignment given to TranslationBlock during allocation. */
 #define CODE_GEN_ALIGN  32
 
+#endif
 #endif /* EXEC_TRANSLATION_BLOCK_H */
