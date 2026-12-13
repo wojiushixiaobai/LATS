@@ -25,6 +25,22 @@ sudo apt install -y git make gcc g++ pkg-config python3 python3-venv \
     libsdl2-dev libslirp-dev libusb-1.0-0-dev zlib1g-dev
 ```
 
+## AArch64 最小系统模式
+
+在 LoongArch64 Linux 上单独构建 AArch64 客户机。此配置使用 QEMU 8.1.5
+的 ARM 前端、TCG 和 SoftMMU，未接入 LATA 用户态优化引擎或 x86 HAMT。
+构建需要 libfdt 或仓库中的 dtc 子项目。
+
+```bash
+./latxbuild/build.sh -c aarch64 -j"$(nproc)"
+./build-aarch64/lats-aarch64 --version
+meson test -C build-aarch64 test-aarch64-tcg
+```
+
+测试在 `virt` 机器上执行 AArch64 裸机代码，通过半主机接口输出
+`AArch64 OK` 并退出。使用独立构建目录，不与 x86 目标混合配置。
+后续计划见 [AArch64 系统级翻译路线图](aarch64-roadmap.md)。
+
 ## 2. 编译 LATS
 
 ```bash
