@@ -24,11 +24,13 @@
 #include "exec/exec-all.h"
 #include "qemu/xxhash.h"
 #include "tb-jmp-cache.h"
+#ifndef CONFIG_LATS_AARCH64
 #include "lats/aot-format.h"
 #include "hamt-dmw.h"
 #include "hamt-options.h"
 #include "target/i386/latx/include/latx-options.h"
 
+#endif
 #ifdef CONFIG_SOFTMMU
 
 /* Only the bottom TB_JMP_PAGE_BITS of the jump cache hash bits vary for
@@ -39,14 +41,22 @@
 #define TB_JMP_ADDR_MASK (TB_JMP_PAGE_SIZE - 1)
 #define TB_JMP_PAGE_MASK (TB_JMP_CACHE_SIZE - TB_JMP_PAGE_SIZE)
 
+#ifdef CONFIG_LATS_AARCH64
+static inline unsigned int tb_jmp_cache_hash_page(vaddr pc)
+#else
 static inline unsigned int tb_jmp_cache_hash_page_legacy(vaddr pc)
+#endif
 {
     vaddr tmp;
     tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
     return (tmp >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS)) & TB_JMP_PAGE_MASK;
 }
 
+#ifdef CONFIG_LATS_AARCH64
+static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
+#else
 static inline unsigned int tb_jmp_cache_hash_legacy(vaddr pc)
+#endif
 {
     vaddr tmp;
     tmp = pc ^ (pc >> (TARGET_PAGE_BITS - TB_JMP_PAGE_BITS));
@@ -57,13 +67,18 @@ static inline unsigned int tb_jmp_cache_hash_legacy(vaddr pc)
 #else
 
 /* In user-mode we can get better hashing because we do not have a TLB */
+#ifdef CONFIG_LATS_AARCH64
+static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
+#else
 static inline unsigned int tb_jmp_cache_hash_legacy(vaddr pc)
+#endif
 {
     return (pc ^ (pc >> TB_JMP_CACHE_BITS)) & (TB_JMP_CACHE_SIZE - 1);
 }
 
 #endif /* CONFIG_SOFTMMU */
 
+#ifndef CONFIG_LATS_AARCH64
 static inline unsigned int tb_jmp_cache_hash_page(vaddr pc)
 {
 #ifdef CONFIG_SOFTMMU
@@ -329,10 +344,16 @@ static inline void tb_jmp_cache_flush_page(CPUState *cpu, vaddr page)
 }
 #endif
 
+#endif
 static inline
 uint32_t tb_hash_func(tb_page_addr_t phys_pc, vaddr pc,
                       uint32_t flags, uint64_t flags2, uint32_t cf_mask)
 {
+#ifdef CONFIG_LATS_AARCH64
+    return qemu_xxhash8(phys_pc, pc, flags2, flags, cf_mask);
+}
+
+#else
     return phys_pc ^ (pc >> 32) ^ flags2 ^ flags ^ cf_mask;
 }
 TranslationBlock *tb_lookup(CPUState *cpu, vaddr pc,
@@ -343,4 +364,5 @@ TranslationBlock *aot_tb_lookup(CPUState *cpu, vaddr pc,
                                           uint32_t cflags);
 
 
+#endif
 #endif

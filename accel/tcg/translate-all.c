@@ -65,6 +65,10 @@
 #include "perf.h"
 #include "tcg/insn-start-words.h"
 
+#ifdef CONFIG_LATS_AARCH64
+TBContext tb_ctx;
+
+#else
 #include "latx/include/latx-config.h"
 #include "latx/include/translate.h"
 #include "latx/include/latx-options.h"
@@ -259,6 +263,7 @@ void flaged_shadow_htable_remove(void *p)
                     (uint64_t)tb, NULL);
 }
 
+#endif
 /*
  * Encode VAL as a signed leb128 sequence at P.
  * Return P incremented past the encoded value.
@@ -356,6 +361,13 @@ static int cpu_unwind_data_from_tb(TranslationBlock *tb, uintptr_t host_pc,
                                    uint64_t *data)
 {
     uintptr_t iter_pc = (uintptr_t)tb->tc.ptr;
+#ifdef CONFIG_LATS_AARCH64
+    const uint8_t *p = tb->tc.ptr + tb->tc.size;
+    int i, j, num_insns = tb->icount;
+
+    host_pc -= GETPC_ADJ;
+
+#else
     int i, j, num_insns = tb->icount;
 #if defined(CONFIG_LATX_TCG_MODE)
     const uint8_t *p = tb->tc.ptr + tb->tc.size;
@@ -378,6 +390,7 @@ static int cpu_unwind_data_from_tb(TranslationBlock *tb, uintptr_t host_pc,
     host_pc += GETPC_ADJ;
 #endif
 
+#endif
     if (host_pc < iter_pc) {
         return -1;
     }
@@ -426,6 +439,7 @@ void cpu_restore_state_from_tb(CPUState *cpu, TranslationBlock *tb,
         cpu_neg(cpu)->icount_decr.u16.low += insns_left;
     }
 
+#ifndef CONFIG_LATS_AARCH64
     CPUArchState *env = cpu->env_ptr;
     if (option_pushpop && (tb->flags & HF_CPL_MASK)) {
         int *opt = tb_opt_ptr(tb);
@@ -435,6 +449,7 @@ void cpu_restore_state_from_tb(CPUState *cpu, TranslationBlock *tb,
             env->regs[R_ESP] += opt[exec_nums];
         }
     }
+#endif
     cpu->cc->tcg_ops->restore_state_to_opc(cpu, tb, data);
 }
 
@@ -501,6 +516,7 @@ static int setjmp_gen_code(CPUArchState *env, TranslationBlock *tb,
     return tcg_gen_code(tcg_ctx, tb, pc);
 }
 
+#ifndef CONFIG_LATS_AARCH64
 inline void latxs_tb_reset(TranslationBlock *tb)
 {
     tb->jmp_reset_offset[0] = TB_JMP_OFFSET_INVALID;
@@ -1057,6 +1073,7 @@ relock:
     return tb;
 }
 
+#endif
 /* Called with mmap_lock held for user mode emulation.  */
 TranslationBlock *tb_gen_code(CPUState *cpu,
                               vaddr pc, uint64_t cs_base,
@@ -1064,6 +1081,14 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
 {
     CPUArchState *env = cpu->env_ptr;
     TranslationBlock *tb, *existing_tb;
+#ifdef CONFIG_LATS_AARCH64
+    tb_page_addr_t phys_pc, phys_p2;
+    tcg_insn_unit *gen_code_buf;
+    int gen_code_size, search_size, max_insns;
+    int64_t ti;
+    void *host_pc;
+
+#else
 
     if (qemu_tcg_mode_2_lat()) {
         tb = lat_tb_gen_code(cpu, pc, cs_base, flags, cflags);
@@ -1088,6 +1113,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
     uint32_t mtcc_id = curr_mtcc(env);
     tcg_ctx = tcg_ctx_mtcc[mtcc_id];
 
+#endif
     assert_memory_lock();
     qemu_thread_jit_write();
 
@@ -1098,6 +1124,12 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
         cflags = (cflags & ~CF_COUNT_MASK) | CF_LAST_IO | 1;
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    max_insns = cflags & CF_COUNT_MASK;
+    if (max_insns == 0) {
+        max_insns = TCG_MAX_INSNS;
+    }
+#endif
     QEMU_BUILD_BUG_ON(CF_COUNT_MASK + 1 != TCG_MAX_INSNS);
 
  buffer_overflow:
@@ -1105,7 +1137,11 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
     tb = tcg_tb_alloc(tcg_ctx);
     if (unlikely(!tb)) {
         /* flush must be done */
+#ifdef CONFIG_LATS_AARCH64
+        tb_flush(cpu);
+#else
         tb_flush_mtcc(cpu, mtcc_id);
+#endif
         mmap_unlock();
         /* Make the execution loop process the flush as soon as possible.  */
         cpu->exception_index = EXCP_INTERRUPT;
@@ -1113,16 +1149,26 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
     }
 
     gen_code_buf = tcg_ctx->code_gen_ptr;
+#ifndef CONFIG_LATS_AARCH64
     /* Sample after allocation: it may have switched to a new region. */
     void *code_gen_start = tcg_ctx->code_gen_ptr;
     tb_set_opt_ptr(tb, NULL);
     TB_REL_START(tb) = -1;
     TB_REL_END(tb) = -1;
+#endif
     tb->tc.ptr = tcg_splitwx_to_rx(gen_code_buf);
     tb->pc = pc;
     tb->cs_base = cs_base;
     tb->flags = flags;
     tb->cflags = cflags;
+#ifdef CONFIG_LATS_AARCH64
+    tb_set_page_addr0(tb, phys_pc);
+    tb_set_page_addr1(tb, -1);
+    if (phys_pc != -1) {
+        tb_lock_page0(phys_pc);
+    }
+
+#else
     tb->int_opt[0] = 0;
     tb->int_opt[1] = 0;
     tb->signal_unlink[0] = 0;
@@ -1152,6 +1198,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
 #endif
     tb->inst_ptr_offset = 0;
 
+#endif
     tcg_ctx->gen_tb = tb;
     tcg_ctx->addr_type = TARGET_LONG_BITS == 32 ? TCG_TYPE_I32 : TCG_TYPE_I64;
 #ifdef CONFIG_SOFTMMU
@@ -1171,6 +1218,9 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
  restart_translate:
     trace_translate_block(tb, pc, tb->tc.ptr);
 
+#ifdef CONFIG_LATS_AARCH64
+    gen_code_size = setjmp_gen_code(env, tb, pc, host_pc, &max_insns, &ti);
+#else
     curr_rel_entry_num = 0;
 
     if (qemu_tcg_mode_1_tcg()) {
@@ -1179,6 +1229,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
         g_assert_not_reached();
     }
 
+#endif
     if (unlikely(gen_code_size < 0)) {
         switch (gen_code_size) {
         case -1:
@@ -1196,7 +1247,9 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
                           "code_gen_buffer overflow\n");
             tb_unlock_pages(tb);
             tcg_ctx->gen_tb = NULL;
+#ifndef CONFIG_LATS_AARCH64
             qatomic_set(&tcg_ctx->code_gen_ptr, tcg_ctx->code_gen_highwater + 1);
+#endif
             goto buffer_overflow;
 
         case -2:
@@ -1250,12 +1303,17 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
         tb_unlock_pages(tb);
         goto buffer_overflow;
     }
+#ifdef CONFIG_LATS_AARCH64
+    tb->tc.size = gen_code_size;
+
+#else
 
     tb->ir2_num = gen_code_size >> 2;
 #if defined(CONFIG_LATX_TCG_MODE) || defined(CONFIG_TCG_REGION_TREE_ENABLE)
     tb->tc.size = gen_code_size;
 #endif
 
+#endif
     /*
      * For CF_PCREL, attribute all executions of the generated code
      * to its first mapping.
@@ -1335,10 +1393,17 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
         }
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    qatomic_set(&tcg_ctx->code_gen_ptr, (void *)
+        ROUND_UP((uintptr_t)gen_code_buf + gen_code_size + search_size,
+                 CODE_GEN_ALIGN));
+
+#else
     uintptr_t sptr = (uintptr_t)gen_code_buf + gen_code_size;
     qatomic_set(&tcg_ctx->code_gen_ptr, (void *)
         ROUND_UP(sptr + search_size, CODE_GEN_ALIGN));
 
+#endif
     /* init jump list */
     qemu_spin_init(&tb->jmp_lock);
     tb->jmp_list_head = (uintptr_t)NULL;
@@ -1376,13 +1441,24 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
      * No explicit memory barrier is required -- tb_link_page() makes the
      * TB visible in a consistent state.
      */
+#ifdef CONFIG_LATS_AARCH64
+    existing_tb = tb_link_page(tb);
+#else
     existing_tb = tb_link_page(tb, false);
     tb_unlock_pages(tb);
+#endif
     assert_no_pages_locked();
 
     /* if the TB already exists, discard what we just translated */
     if (unlikely(existing_tb != tb)) {
+#ifdef CONFIG_LATS_AARCH64
+        uintptr_t orig_aligned = (uintptr_t)gen_code_buf;
+
+        orig_aligned -= ROUND_UP(sizeof(*tb), qemu_icache_linesize);
+        qatomic_set(&tcg_ctx->code_gen_ptr, (void *)orig_aligned);
+#else
         lat_tb_discard_code(tcg_ctx, code_gen_start);
+#endif
         tcg_tb_remove(tb);
         return existing_tb;
     }
@@ -1418,6 +1494,7 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr)
         }
     }
 }
+#ifndef CONFIG_LATS_AARCH64
 
 #if defined(CONFIG_USER_ONLY) && defined(CONFIG_LATX_PROFILER)
 struct tb_exec_stats {
@@ -1479,6 +1556,7 @@ struct tb_tree_stats {
 #endif
 };
 
+#endif
 #ifndef CONFIG_USER_ONLY
 /*
  * In deterministic execution mode, instructions doing device I/Os
@@ -1572,6 +1650,21 @@ static void print_qht_statistics(struct qht_stats hst, GString *buf)
     g_free(hgram);
 }
 
+#ifdef CONFIG_LATS_AARCH64
+struct tb_tree_stats {
+    size_t nb_tbs;
+    size_t host_size;
+    size_t target_size;
+    size_t max_target_size;
+    size_t direct_jmp_count;
+    size_t direct_jmp2_count;
+    size_t cross_page;
+};
+
+static gboolean tb_tree_stats_iter(gpointer key, gpointer value, gpointer data)
+{
+    const TranslationBlock *tb = value;
+#else
 #ifdef CONFIG_LATX_PROFILER
 struct tb_exec_stats {
     target_ulong pc;
@@ -2258,13 +2351,18 @@ static void cpu_exec_dump_info(GString *buf)
 static gboolean tb_tree_stats_iter(gpointer key, gpointer value, gpointer data)
 {
     TranslationBlock *tb = value;
+#endif
     struct tb_tree_stats *tst = data;
 
     tst->nb_tbs++;
+#ifdef CONFIG_LATS_AARCH64
+    tst->host_size += tb->tc.size;
+#else
 #if defined(CONFIG_LATX_TCG_MODE)
     tst->host_size += tb->tc.size;
 #else
     tst->host_size += tb->ir2_num * 4;
+#endif
 #endif
     tst->target_size += tb->size;
     if (tb->size > tst->max_target_size) {
@@ -2279,6 +2377,7 @@ static gboolean tb_tree_stats_iter(gpointer key, gpointer value, gpointer data)
             tst->direct_jmp2_count++;
         }
     }
+#ifndef CONFIG_LATS_AARCH64
 #ifdef CONFIG_LATX_PROFILER
     /* get tb exec stats */
     struct tb_exec_stats tb_stats = {};
@@ -2289,15 +2388,24 @@ static gboolean tb_tree_stats_iter(gpointer key, gpointer value, gpointer data)
     tst->tb_exec_ir2_num_all += tb_stats.run_ir2_num;
     tst->tb_rdtime_all += tb_stats.run_rdtime;
 #endif
+#endif
     return false;
 }
 
+#ifdef CONFIG_LATS_AARCH64
 void dump_exec_info(GString *buf, int tbbytime)
+#else
+void dump_exec_info(GString *buf, int tbbytime)
+#endif
 {
     struct tb_tree_stats tst = {};
     struct qht_stats hst;
     size_t nb_tbs, flush_full, flush_part, flush_elide;
 
+#ifdef CONFIG_LATS_AARCH64
+    tcg_tb_foreach(tb_tree_stats_iter, &tst);
+    nb_tbs = tst.nb_tbs;
+#else
 #ifdef CONFIG_LATX_PROFILER
     tst.tb_execinfo = g_array_new(FALSE, FALSE, sizeof(struct tb_exec_stats));
     tst.tb_exec_num_all = 0;
@@ -2346,6 +2454,7 @@ void dump_exec_info(GString *buf, int tbbytime)
     tb_exec_dump_info((void *)&tst, buf, tbbytime);
     cpu_exec_dump_info(buf);
 #endif
+#endif
     /* XXX: avoid using doubles ? */
     g_string_append_printf(buf, "Translation buffer state:\n");
     /*
@@ -2374,10 +2483,15 @@ void dump_exec_info(GString *buf, int tbbytime)
                            tst.direct_jmp2_count,
                            nb_tbs ? (tst.direct_jmp2_count * 100) / nb_tbs : 0);
 
+#ifdef CONFIG_LATS_AARCH64
+    qht_statistics_init(&tb_ctx.htable, &hst);
+    print_qht_statistics(hst, buf);
+#else
     for (int i = 0; i < tb_ctx.n; ++i) {
         qht_statistics_init(&tb_ctx.htable[i], &hst);
         print_qht_statistics(hst, buf);
     }
+#endif
     qht_statistics_destroy(&hst);
 
     g_string_append_printf(buf, "\nStatistics:\n");
@@ -2390,6 +2504,11 @@ void dump_exec_info(GString *buf, int tbbytime)
     g_string_append_printf(buf, "TLB full flushes    %zu\n", flush_full);
     g_string_append_printf(buf, "TLB partial flushes %zu\n", flush_part);
     g_string_append_printf(buf, "TLB elided flushes  %zu\n", flush_elide);
+#ifdef CONFIG_LATS_AARCH64
+    tcg_dump_info(buf);
+}
+
+#else
 #if defined(TARGET_I386) && defined(CONFIG_SOFTMMU)
     if (option_pcid_stats) {
         CPUState *cpu;
@@ -2461,11 +2580,18 @@ void latx_tb_profile_print_and_clear(int tbbytime)
 }
 #endif
 
+#endif
 #else /* CONFIG_USER_ONLY */
 
 void cpu_interrupt(CPUState *cpu, int mask)
 {
     g_assert(qemu_mutex_iothread_locked());
+#ifdef CONFIG_LATS_AARCH64
+    cpu->interrupt_request |= mask;
+    qatomic_set(&cpu_neg(cpu)->icount_decr.u16.high, -1);
+}
+
+#else
     qatomic_or(&cpu->interrupt_request, mask);
     /*
      * Order the request store before the exit flag: the vCPU side checks
@@ -2548,6 +2674,7 @@ void latx_sys_user_dump_exec_info(void)
 }
 #endif
 
+#endif
 #endif /* CONFIG_USER_ONLY */
 
 /*
@@ -2558,16 +2685,24 @@ void tcg_flush_jmp_cache(CPUState *cpu)
 {
     CPUJumpCache *jc = cpu->tb_jmp_cache;
 
+#ifndef CONFIG_LATS_AARCH64
     if (option_soft_ras && !option_rastoptp) {
         latxs_flush_soft_ras(cpu);
     }
 
+#endif
     /* During early initialization, the cache may not yet be allocated. */
     if (unlikely(jc == NULL)) {
         return;
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+        qatomic_set(&jc->array[i].tb, NULL);
+    }
+#else
     tb_jmp_cache_flush_all(cpu);
+#endif
 }
 
 /* This is a wrapper for common code that can not use CONFIG_SOFTMMU */

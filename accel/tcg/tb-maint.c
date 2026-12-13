@@ -18,7 +18,9 @@
  */
 
 #include "qemu/osdep.h"
+#ifndef CONFIG_LATS_AARCH64
 #include "qemu/rcu.h"
+#endif
 #include "qemu/interval-tree.h"
 #include "qemu/qtree.h"
 #include "exec/cputlb.h"
@@ -31,6 +33,7 @@
 #include "tb-hash.h"
 #include "tb-context.h"
 #include "internal.h"
+#ifndef CONFIG_LATS_AARCH64
 #include "hamt-tlb.h"
 #ifndef CONFIG_USER_ONLY
 #include "hamt.h"
@@ -43,6 +46,7 @@
 #include "latx/include/sys-aot.h"
 #include "latx/include/latx-tu.h"
 
+#endif
 /* List iterators for lists of tagged pointers in TranslationBlock. */
 #define TB_FOR_EACH_TAGGED(head, tb, n, field)                          \
     for (n = (head) & 1, tb = (TranslationBlock *)((head) & ~1);        \
@@ -57,7 +61,11 @@ static bool tb_cmp(const void *ap, const void *bp)
     const TranslationBlock *a = ap;
     const TranslationBlock *b = bp;
 
+#ifdef CONFIG_LATS_AARCH64
+    return (a->pc == b->pc &&
+#else
     return ((tb_cflags(a) & CF_PCREL ||a->pc == b->pc) &&
+#endif
             a->cs_base == b->cs_base &&
             a->flags == b->flags &&
             (tb_cflags(a) & ~CF_INVALID) == (tb_cflags(b) & ~CF_INVALID) &&
@@ -65,6 +73,7 @@ static bool tb_cmp(const void *ap, const void *bp)
             tb_page_addr1(a) == tb_page_addr1(b));
 }
 
+#ifndef CONFIG_LATS_AARCH64
 static size_t tb_htable_initial_capacity(void)
 {
     unsigned bits = option_tb_htable_bits ? option_tb_htable_bits :
@@ -75,9 +84,14 @@ static size_t tb_htable_initial_capacity(void)
 void *(*tb_qht_lookup)(const struct qht *, const void *, uint32_t,
                        qht_lookup_func_t) = qht_lookup_custom;
 
+#endif
 void tb_htable_init(void)
 {
     unsigned int mode = QHT_MODE_AUTO_RESIZE;
+#ifdef CONFIG_LATS_AARCH64
+
+    qht_init(&tb_ctx.htable, tb_cmp, CODE_GEN_HTABLE_SIZE, mode);
+#else
     tb_qht_lookup = option_arch_opt ? qht_lookup_custom_unrolled :
                                      qht_lookup_custom;
 
@@ -94,6 +108,7 @@ void tb_htable_init(void)
     }
 
     flaged_shadow_htable_init();
+#endif
 }
 
 typedef struct PageDesc PageDesc;
@@ -156,9 +171,11 @@ static void tb_remove(TranslationBlock *tb)
          N = foreach_tb_next(T, start, last);           \
          T != NULL;                                     \
          T = N, N = foreach_tb_next(N, start, last))
+#ifndef CONFIG_LATS_AARCH64
 #define PAGE_FOR_EACH_TB_MTCC(start, last, pagedesc, tb, n, mtcc_id) \
     PAGE_FOR_EACH_TB(start, last, pagedesc, tb, n)
 
+#endif
 typedef TranslationBlock *PageForEachNext;
 
 static PageForEachNext foreach_tb_first(tb_page_addr_t start,
@@ -214,6 +231,7 @@ static int v_l2_levels;
 
 static void *l1_map[V_L1_MAX_SIZE];
 
+#ifndef CONFIG_LATS_AARCH64
 #ifdef CONFIG_LATX_TU
 /* Source-only pages need not contain any original TB byte range. */
 typedef struct NativeSourceOwner {
@@ -222,9 +240,13 @@ typedef struct NativeSourceOwner {
 } NativeSourceOwner;
 #endif
 
+#endif
 struct PageDesc {
     QemuSpin lock;
     /* list of TBs intersecting this ram page */
+#ifdef CONFIG_LATS_AARCH64
+    uintptr_t first_tb;
+#else
     uintptr_t first_tb[MTCC_NR];
 #ifdef CONFIG_LATX_TU
     NativeSourceOwner *native_source_owners[MTCC_NR];
@@ -234,6 +256,7 @@ struct PageDesc {
     /* AOT TU page lookup cache; generation zero marks an invalid entry. */
     uint64_t aot_tu_file_offset;
     uint32_t aot_tu_cache_generation;
+#endif
 };
 
 void page_table_config_init(void)
@@ -297,7 +320,9 @@ static PageDesc *page_find_alloc(tb_page_addr_t index, bool alloc)
         pd = g_new0(PageDesc, V_L2_SIZE);
         for (int i = 0; i < V_L2_SIZE; i++) {
             qemu_spin_init(&pd[i].lock);
+#ifndef CONFIG_LATS_AARCH64
             pd[i].aot_mesage = PAGE_NO_LOAD;
+#endif
         }
 
         existing = qatomic_cmpxchg(lp, NULL, pd);
@@ -316,6 +341,7 @@ static PageDesc *page_find_alloc(tb_page_addr_t index, bool alloc)
 static inline PageDesc *page_find(tb_page_addr_t index)
 {
     return page_find_alloc(index, false);
+#ifndef CONFIG_LATS_AARCH64
 }
 
 uint64_t get_page_aot_mesage(tb_page_addr_t addr)
@@ -358,6 +384,7 @@ void set_page_aot_tu_cache(tb_page_addr_t addr, uint32_t file_generation,
     g_assert(file_generation != 0);
     pd->aot_tu_file_offset = file_offset;
     pd->aot_tu_cache_generation = file_generation;
+#endif
 }
 
 /**
@@ -405,11 +432,17 @@ struct page_collection {
 };
 
 typedef int PageForEachNext;
+#ifdef CONFIG_LATS_AARCH64
+#define PAGE_FOR_EACH_TB(start, last, pagedesc, tb, n) \
+    TB_FOR_EACH_TAGGED((pagedesc)->first_tb, tb, n, page_next)
+
+#else
 #define PAGE_FOR_EACH_TB(start, last, pagedesc, tb, n) \
     TB_FOR_EACH_TAGGED((pagedesc)->first_tb[0], tb, n, page_next)
 #define PAGE_FOR_EACH_TB_MTCC(start, last, pagedesc, tb, n, mtcc_id) \
     TB_FOR_EACH_TAGGED((pagedesc)->first_tb[mtcc_id], tb, n, page_next)
 
+#endif
 #ifdef CONFIG_DEBUG_TCG
 
 static __thread GHashTable *ht_pages_locked_debug;
@@ -495,6 +528,7 @@ static void page_unlock(PageDesc *pd)
     page_unlock__debug(pd);
 }
 
+#ifndef CONFIG_LATS_AARCH64
 static bool page_locked(PageDesc *pd)
 {
     return pd ? qemu_spin_locked(&pd->lock) : false;
@@ -578,11 +612,13 @@ bool tb_page_locked(tb_page_addr_t paddr)
     return page_locked(page_find_alloc(paddr >> TARGET_PAGE_BITS, false));
 }
 
+#endif
 void tb_lock_page0(tb_page_addr_t paddr)
 {
     page_lock(page_find_alloc(paddr >> TARGET_PAGE_BITS, true));
 }
 
+#ifndef CONFIG_LATS_AARCH64
 bool tb_trylock_page0(tb_page_addr_t paddr)
 {
     bool busy = page_trylock(page_find_alloc(paddr >> TARGET_PAGE_BITS, true));
@@ -594,6 +630,7 @@ void tb_unlock_page0(tb_page_addr_t paddr)
 }
 
 #include "../../target/i386/latx/include/lsenv.h"
+#endif
 void tb_lock_page1(tb_page_addr_t paddr0, tb_page_addr_t paddr1)
 {
     tb_page_addr_t pindex0 = paddr0 >> TARGET_PAGE_BITS;
@@ -625,6 +662,9 @@ void tb_lock_page1(tb_page_addr_t paddr0, tb_page_addr_t paddr1)
     page_unlock(pd0);
     page_lock(pd1);
     page_lock(pd0);
+#ifdef CONFIG_LATS_AARCH64
+    siglongjmp(tcg_ctx->jmp_trans, -3);
+#else
 
     if (qemu_tcg_mode_2_lat()) {
         TRANSLATION_DATA *td = lsenv->tr_data;
@@ -632,6 +672,7 @@ void tb_lock_page1(tb_page_addr_t paddr0, tb_page_addr_t paddr1)
     } else {
         siglongjmp(tcg_ctx->jmp_trans, -3);
     }
+#endif
 }
 
 void tb_unlock_page1(tb_page_addr_t paddr0, tb_page_addr_t paddr1)
@@ -679,6 +720,7 @@ void tb_unlock_pages(TranslationBlock *tb)
         page_unlock(page_find_alloc(pindex1, false));
     }
     page_unlock(page_find_alloc(pindex0, false));
+#ifndef CONFIG_LATS_AARCH64
 }
 
 void tb_unlock_tu_pages(void);
@@ -712,6 +754,7 @@ void unlock_page(uint64 addr)
         return;
     }
     page_unlock(page_find_alloc(addr, false));
+#endif
 }
 
 static inline struct page_entry *
@@ -860,6 +903,12 @@ static struct page_collection *page_collection_lock(tb_page_addr_t start,
             goto retry;
         }
         assert_page_locked(pd);
+#ifdef CONFIG_LATS_AARCH64
+        PAGE_FOR_EACH_TB(unused, unused, pd, tb, n) {
+            if (page_trylock_add(set, tb_page_addr0(tb)) ||
+                (tb_page_addr1(tb) != -1 &&
+                 page_trylock_add(set, tb_page_addr1(tb)))) {
+#else
         uint32_t n_mtcc = qemu_tcg_mtcc_enabled()?MTCC_NR:1;
         for (uint32_t mtcc_id = 0; mtcc_id < n_mtcc; ++mtcc_id) {
 #ifdef CONFIG_LATX_TU
@@ -904,11 +953,14 @@ static struct page_collection *page_collection_lock(tb_page_addr_t start,
             }
 #endif
             if (retry_needed) {
+#endif
                 /* drop all locks, and reacquire in order */
                 q_tree_foreach(set->tree, page_entry_unlock, NULL);
                 goto retry;
             }
+#ifndef CONFIG_LATS_AARCH64
         }
+#endif
         }
     }
     return set;
@@ -924,8 +976,13 @@ static void page_collection_unlock(struct page_collection *set)
 /* Set to NULL all the 'first_tb' fields in all PageDescs. */
 static void tb_remove_all_1(int level, void **lp)
 {
+#ifdef CONFIG_LATS_AARCH64
+    int i;
+
+#else
     int i, r;
 
+#endif
     if (*lp == NULL) {
         return;
     }
@@ -934,6 +991,9 @@ static void tb_remove_all_1(int level, void **lp)
 
         for (i = 0; i < V_L2_SIZE; ++i) {
             page_lock(&pd[i]);
+#ifdef CONFIG_LATS_AARCH64
+            pd[i].first_tb = (uintptr_t)NULL;
+#else
             for (r = 0; r < MTCC_NR; ++r) {
                 pd[i].first_tb[r] = (uintptr_t)NULL;
 #ifdef CONFIG_LATX_TU
@@ -943,6 +1003,7 @@ static void tb_remove_all_1(int level, void **lp)
                     pd[i].aot_mesage = PAGE_NO_LOAD;
                 }
             }
+#endif
             page_unlock(&pd[i]);
         }
     } else {
@@ -963,6 +1024,7 @@ static void tb_remove_all(void)
     }
 }
 
+#ifndef CONFIG_LATS_AARCH64
 static void tb_remove_all_1_mtcc(int level, void **lp, uint32_t mtcc_id)
 {
     int i;
@@ -1037,6 +1099,7 @@ void unlock_all_page(uint32_t mtcc_id)
     }
 }
 
+#endif
 /*
  * Add the tb in the target page and protect it if necessary.
  * Called with @p->lock held.
@@ -1047,6 +1110,12 @@ static void tb_page_add(PageDesc *p, TranslationBlock *tb, unsigned int n)
 
     assert_page_locked(p);
 
+#ifdef CONFIG_LATS_AARCH64
+    tb->page_next[n] = p->first_tb;
+    page_already_protected = p->first_tb != 0;
+    p->first_tb = (uintptr_t)tb | n;
+
+#else
     uint32_t mtcc_id = get_mask_from_miscflags(tb,
             MF_MTCC_ID_MASK, MF_MTCC_ID_SHIFT);
 
@@ -1054,6 +1123,7 @@ static void tb_page_add(PageDesc *p, TranslationBlock *tb, unsigned int n)
     page_already_protected = p->first_tb[mtcc_id] != 0;
     p->first_tb[mtcc_id] = (uintptr_t)tb | n;
 
+#endif
     /*
      * If some code is already present, then the pages are already
      * protected. So we handle the case where only the first TB is
@@ -1069,8 +1139,13 @@ static void tb_record(TranslationBlock *tb)
     tb_page_addr_t paddr0 = tb_page_addr0(tb);
     tb_page_addr_t paddr1 = tb_page_addr1(tb);
     tb_page_addr_t pindex0 = paddr0 >> TARGET_PAGE_BITS;
+#ifdef CONFIG_LATS_AARCH64
+    tb_page_addr_t pindex1 = paddr0 >> TARGET_PAGE_BITS;
+
+#else
     tb_page_addr_t pindex1 = paddr1 >> TARGET_PAGE_BITS;
 
+#endif
     assert(paddr0 != -1);
     if (unlikely(paddr1 != -1) && pindex0 != pindex1) {
         tb_page_add(page_find_alloc(pindex1, false), tb, 1);
@@ -1084,12 +1159,18 @@ static void tb_page_remove(PageDesc *pd, TranslationBlock *tb)
     uintptr_t *pprev;
     PageForEachNext n1;
 
+#ifdef CONFIG_LATS_AARCH64
+    assert_page_locked(pd);
+    pprev = &pd->first_tb;
+    PAGE_FOR_EACH_TB(unused, unused, pd, tb1, n1) {
+#else
     uint32_t mtcc_id = get_mask_from_miscflags(tb,
             MF_MTCC_ID_MASK, MF_MTCC_ID_SHIFT);
 
     assert_page_locked(pd);
     pprev = &pd->first_tb[mtcc_id];
     PAGE_FOR_EACH_TB_MTCC(unused, unused, pd, tb1, n1, mtcc_id) {
+#endif
         if (tb1 == tb) {
             *pprev = tb1->page_next[n1];
             return;
@@ -1104,8 +1185,13 @@ static void tb_remove(TranslationBlock *tb)
     tb_page_addr_t paddr0 = tb_page_addr0(tb);
     tb_page_addr_t paddr1 = tb_page_addr1(tb);
     tb_page_addr_t pindex0 = paddr0 >> TARGET_PAGE_BITS;
+#ifdef CONFIG_LATS_AARCH64
+    tb_page_addr_t pindex1 = paddr0 >> TARGET_PAGE_BITS;
+
+#else
     tb_page_addr_t pindex1 = paddr1 >> TARGET_PAGE_BITS;
 
+#endif
     assert(paddr0 != -1);
     if (unlikely(paddr1 != -1) && pindex0 != pindex1) {
         tb_page_remove(page_find_alloc(pindex1, false), tb);
@@ -1127,6 +1213,12 @@ static void do_tb_flush(CPUState *cpu, run_on_cpu_data tb_flush_count)
     did_flush = true;
 
     CPU_FOREACH(cpu) {
+#ifdef CONFIG_LATS_AARCH64
+        tcg_flush_jmp_cache(cpu);
+    }
+
+    qht_reset_size(&tb_ctx.htable, CODE_GEN_HTABLE_SIZE);
+#else
         if (option_rastoptp) latxs_flush_soft_ras(cpu);
         tcg_flush_jmp_cache(cpu);
         cpu->env_ptr->syscall_tb = NULL;
@@ -1139,12 +1231,15 @@ static void do_tb_flush(CPUState *cpu, run_on_cpu_data tb_flush_count)
         qht_reset_size(&tb_ctx.htable[i], tb_htable_initial_capacity());
     }
     flaged_shadow_htable_reset();
+#endif
     tb_remove_all();
 
     tcg_region_reset_all();
+#ifndef CONFIG_LATS_AARCH64
     aot_reloc_reset_on_tb_flush(-1);
 #ifdef CONFIG_LATX_TU
     tu_generation_reset_ids();
+#endif
 #endif
     /* XXX: flush processor icache at this point if cache flush is expensive */
     qatomic_inc(&tb_ctx.tb_flush_count);
@@ -1156,6 +1251,10 @@ done:
     }
 }
 
+#ifdef CONFIG_LATS_AARCH64
+void tb_flush(CPUState *cpu)
+{
+#else
 static void do_tb_flush_mtcc(CPUState *cpu, run_on_cpu_data data)
 {
     uint32_t count = data.host_ulong & (uint64_t)0xffffffff;
@@ -1217,6 +1316,7 @@ done:
 void tb_flush(CPUState *cpu)
 {
     assert(qemu_tcg_flush_full());
+#endif
     if (tcg_enabled()) {
         unsigned tb_flush_count = qatomic_read(&tb_ctx.tb_flush_count);
 
@@ -1226,6 +1326,7 @@ void tb_flush(CPUState *cpu)
             async_safe_run_on_cpu(cpu, do_tb_flush,
                                   RUN_ON_CPU_HOST_INT(tb_flush_count));
         }
+#ifndef CONFIG_LATS_AARCH64
     }
 }
 
@@ -1247,6 +1348,7 @@ void tb_flush_mtcc(CPUState *cpu, uint32_t mtcc_id)
         }
     } else {
         tb_flush(cpu);
+#endif
     }
 }
 
@@ -1299,6 +1401,7 @@ static inline void tb_remove_from_jmp_list(TranslationBlock *orig, int n_orig)
     g_assert_not_reached();
 }
 
+#ifndef CONFIG_LATS_AARCH64
 void unlink_old_dest(TranslationBlock *tb, TranslationBlock *dest, int n_orig)
 {
     TranslationBlock *last;
@@ -1325,6 +1428,7 @@ void unlink_old_dest(TranslationBlock *tb, TranslationBlock *dest, int n_orig)
     g_assert_not_reached();
 }
 
+#endif
 /*
  * Reset the jump entry 'n' of a TB so that it is not chained to another TB.
  */
@@ -1343,11 +1447,15 @@ static inline void tb_jmp_unlink(TranslationBlock *dest)
     qemu_spin_lock(&dest->jmp_lock);
 
     TB_FOR_EACH_JMP(dest, tb, n) {
+#ifdef CONFIG_LATS_AARCH64
+        tb_reset_jump(tb, n);
+#else
         if (qemu_tcg_mode_2_lat()) {
             latx_tb_reset_jmp_target(tb, n);
         } else {
             tb_reset_jump(tb, n);
         }
+#endif
         qatomic_and(&tb->jmp_dest[n], (uintptr_t)NULL | 1);
         /* No need to clear the list entry; setting the dest ptr is enough */
     }
@@ -1356,33 +1464,50 @@ static inline void tb_jmp_unlink(TranslationBlock *dest)
     qemu_spin_unlock(&dest->jmp_lock);
 }
 
+#ifndef CONFIG_LATS_AARCH64
 void latxs_tb_jmp_unlink(TranslationBlock *dest);
 void latxs_tb_jmp_unlink(TranslationBlock *dest)
 {
     tb_jmp_unlink(dest);
 }
 
+#endif
 static void tb_jmp_cache_inval_tb(TranslationBlock *tb)
 {
     CPUState *cpu;
+#ifndef CONFIG_LATS_AARCH64
     /* Kernel MMIO discovery can invalidate a kernel TB after its region
      * was rebuilt. TP RAS never stores kernel targets. User aliases of the
      * same physical page still pass through this function separately. */
     bool flush_ras = option_soft_ras &&
         (!option_rastoptp || (tb->flags & HF_CPL_MASK) == HF_CPL_MASK);
 
+#endif
     if (tb_cflags(tb) & CF_PCREL) {
         /* A TB may be at any virtual address */
         CPU_FOREACH(cpu) {
+#ifndef CONFIG_LATS_AARCH64
             if (option_rastoptp && flush_ras) latxs_flush_soft_ras(cpu);
+#endif
             tcg_flush_jmp_cache(cpu);
         }
     } else {
+#ifdef CONFIG_LATS_AARCH64
+        uint32_t h = tb_jmp_cache_hash_func(tb->pc);
+
+        CPU_FOREACH(cpu) {
+            CPUJumpCache *jc = cpu->tb_jmp_cache;
+
+            if (qatomic_read(&jc->array[h].tb) == tb) {
+                qatomic_set(&jc->array[h].tb, NULL);
+            }
+#else
         CPU_FOREACH(cpu) {
             if (flush_ras) {
                 latxs_flush_soft_ras(cpu);
             }
             tb_jmp_cache_invalidate(cpu, tb->pc, tb);
+#endif
         }
     }
 }
@@ -1397,6 +1522,22 @@ static void do_tb_phys_invalidate(TranslationBlock *tb, bool rm_from_page_list)
     uint32_t h;
     tb_page_addr_t phys_pc;
     uint32_t orig_cflags = tb_cflags(tb);
+#ifdef CONFIG_LATS_AARCH64
+
+    assert_memory_lock();
+
+    /* make sure no further incoming jumps will be chained to this TB */
+    qemu_spin_lock(&tb->jmp_lock);
+    qatomic_set(&tb->cflags, tb->cflags | CF_INVALID);
+    qemu_spin_unlock(&tb->jmp_lock);
+
+    /* remove the TB from the hash list */
+    phys_pc = tb_page_addr0(tb);
+    h = tb_hash_func(phys_pc, tb->pc,
+                     tb->flags, tb->cs_base, orig_cflags);
+    if (!qht_remove(&tb_ctx.htable, tb, h)) {
+        return;
+#else
     uint32_t mtcc_id = get_mask_from_miscflags(tb,
             MF_MTCC_ID_MASK, MF_MTCC_ID_SHIFT);
 
@@ -1435,13 +1576,17 @@ static void do_tb_phys_invalidate(TranslationBlock *tb, bool rm_from_page_list)
         if (!qht_remove(&tb_ctx.htable[mtcc_id], tb, h)) {
             return;
         }
+#endif
     }
 
     /* remove the TB from the page list */
     if (rm_from_page_list) {
         tb_remove(tb);
     }
-
+#ifdef CONFIG_LATS_AARCH64
+    /* remove the TB from the hash list */
+    tb_jmp_cache_inval_tb(tb);
+#endif
     /* suppress this TB from the two jump lists */
     tb_remove_from_jmp_list(tb, 0);
     tb_remove_from_jmp_list(tb, 1);
@@ -1456,6 +1601,9 @@ static void do_tb_phys_invalidate(TranslationBlock *tb, bool rm_from_page_list)
 static void tb_phys_invalidate__locked(TranslationBlock *tb)
 {
     qemu_thread_jit_write();
+#ifdef CONFIG_LATS_AARCH64
+    do_tb_phys_invalidate(tb, true);
+#else
 #ifdef CONFIG_LATX_TU
     if (tb->flags & HF_CPL_MASK) {
         if (tb_is_tu(tb)) {
@@ -1490,6 +1638,7 @@ static void tb_phys_invalidate__locked(TranslationBlock *tb)
 #else
     do_tb_phys_invalidate(tb, true);
 #endif
+#endif
     qemu_thread_jit_execute();
 }
 
@@ -1508,6 +1657,18 @@ void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr)
     }
 }
 
+#ifdef CONFIG_LATS_AARCH64
+/*
+ * Add a new TB and link it to the physical page tables.
+ * Called with mmap_lock held for user-mode emulation.
+ *
+ * Returns a pointer @tb, or a pointer to an existing TB that matches @tb.
+ * Note that in !user-mode, another thread might have already added a TB
+ * for the same block of guest code that @tb corresponds to. In that case,
+ * the caller should discard the original @tb, and use instead the returned TB.
+ */
+TranslationBlock *tb_link_page(TranslationBlock *tb)
+#else
 /*
  * Add a new TB and link it to the physical page tables.
  * Called with mmap_lock held for user-mode emulation.
@@ -1519,6 +1680,7 @@ void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr)
  * local copy on the page lists for branches within the generated unit.
  */
 TranslationBlock *tb_link_page(TranslationBlock *tb, bool keep_private)
+#endif
 {
     void *existing_tb = NULL;
     uint32_t h;
@@ -1529,6 +1691,16 @@ TranslationBlock *tb_link_page(TranslationBlock *tb, bool keep_private)
     tb_record(tb);
 
     /* add in the hash table */
+#ifdef CONFIG_LATS_AARCH64
+    h = tb_hash_func(tb_page_addr0(tb), tb->pc,
+                     tb->flags, tb->cs_base, tb->cflags);
+    qht_insert(&tb_ctx.htable, tb, h, &existing_tb);
+
+    /* remove TB from the page(s) if we couldn't insert it */
+    if (unlikely(existing_tb)) {
+        tb_remove(tb);
+        tb_unlock_pages(tb);
+#else
     h = tb_hash_func(tb_page_addr0(tb), (tb->cflags & CF_PCREL ? 0 : tb->pc),
                      tb->flags, tb->cs_base, tb->cflags);
 
@@ -1559,9 +1731,13 @@ re_insert:
         } else {
             tb_remove(tb);
         }
+#endif
         return existing_tb;
     }
 
+#ifdef CONFIG_LATS_AARCH64
+    tb_unlock_pages(tb);
+#else
     flaged_shadow_htable_insert(tb);
     return tb;
 }
@@ -1705,6 +1881,7 @@ TranslationBlock *aot_tb_relink_page(TranslationBlock *tb)
     }
 
     flaged_shadow_htable_insert(tb);
+#endif
     return tb;
 }
 
@@ -1774,6 +1951,22 @@ bool tb_invalidate_phys_page_unwind(tb_page_addr_t addr, uintptr_t pc)
     addr &= TARGET_PAGE_MASK;
     current_tb_modified = false;
 
+#ifdef CONFIG_LATS_AARCH64
+    PAGE_FOR_EACH_TB(addr, last, unused, tb, n) {
+        if (current_tb == tb &&
+            (tb_cflags(current_tb) & CF_COUNT_MASK) != 1) {
+            /*
+             * If we are modifying the current TB, we must stop its
+             * execution. We could be more precise by checking that
+             * the modification is after the current PC, but it would
+             * require a specialized function to partially restore
+             * the CPU state.
+             */
+            current_tb_modified = true;
+            cpu_restore_state_from_tb(current_cpu, current_tb, pc);
+        }
+        tb_phys_invalidate__locked(tb);
+#else
     uint32_t n_mtcc = qemu_tcg_mtcc_enabled()?MTCC_NR:1;
     for (uint32_t mtcc_id = 0; mtcc_id < n_mtcc; ++mtcc_id) {
         PAGE_FOR_EACH_TB_MTCC(addr, last, unused, tb, n, mtcc_id) {
@@ -1791,6 +1984,7 @@ bool tb_invalidate_phys_page_unwind(tb_page_addr_t addr, uintptr_t pc)
             }
             tb_phys_invalidate__locked(tb);
         }
+#endif
     }
 
     if (current_tb_modified) {
@@ -1813,10 +2007,12 @@ tb_invalidate_phys_page_range__locked(struct page_collection *pages,
                                       tb_page_addr_t last,
                                       uintptr_t retaddr)
 {
+#ifndef CONFIG_LATS_AARCH64
     p->aot_mesage = PAGE_NO_LOAD;
     p->aot_tu_file_offset = 0;
     p->aot_tu_cache_generation = 0;
 
+#endif
     TranslationBlock *tb;
     PageForEachNext n;
 #ifdef TARGET_HAS_PRECISE_SMC
@@ -1827,6 +2023,7 @@ tb_invalidate_phys_page_range__locked(struct page_collection *pages,
     /* Range may not cross a page. */
     tcg_debug_assert(((start ^ last) & TARGET_PAGE_MASK) == 0);
 
+#ifndef CONFIG_LATS_AARCH64
     uint32_t n_mtcc = qemu_tcg_mtcc_enabled()?MTCC_NR:1;
     uint32_t mtcc_id = 0;
 
@@ -1856,12 +2053,17 @@ tb_invalidate_phys_page_range__locked(struct page_collection *pages,
     }
 #endif
 
+#endif
     /*
      * We remove all the TBs in the range [start, last].
      * XXX: see if in some cases it could be faster to invalidate all the code
      */
+#ifdef CONFIG_LATS_AARCH64
+    PAGE_FOR_EACH_TB(start, last, p, tb, n) {
+#else
     for (mtcc_id = 0; mtcc_id < n_mtcc; ++mtcc_id) {
     PAGE_FOR_EACH_TB_MTCC(start, last, p, tb, n, mtcc_id) {
+#endif
         tb_page_addr_t tb_start, tb_last;
 
         /* NOTE: this is subtle as a TB may span two physical pages */
@@ -1875,6 +2077,17 @@ tb_invalidate_phys_page_range__locked(struct page_collection *pages,
         }
         if (!(tb_last < start || tb_start > last)) {
 #ifdef TARGET_HAS_PRECISE_SMC
+#ifdef CONFIG_LATS_AARCH64
+            if (current_tb == tb &&
+                (tb_cflags(current_tb) & CF_COUNT_MASK) != 1) {
+                /*
+                 * If we are modifying the current TB, we must stop
+                 * its execution. We could be more precise by checking
+                 * that the modification is after the current PC, but it
+                 * would require a specialized function to partially
+                 * restore the CPU state.
+                 */
+#else
             bool current_tb_invalidated = current_tb == tb;
 #ifdef CONFIG_LATX_TU
             if (current_tb && tb_is_tu(current_tb) && tb_is_tu(tb) &&
@@ -1892,6 +2105,7 @@ tb_invalidate_phys_page_range__locked(struct page_collection *pages,
                  * would require a specialized function to partially
                  * restore the CPU state.
                  */
+#endif
                 current_tb_modified = true;
                 cpu_restore_state_from_tb(current_cpu, current_tb, retaddr);
             }
@@ -1899,6 +2113,11 @@ tb_invalidate_phys_page_range__locked(struct page_collection *pages,
             tb_phys_invalidate__locked(tb);
         }
     }
+#ifdef CONFIG_LATS_AARCH64
+
+    /* if no code remaining, no need to continue to use slow writes */
+    if (!p->first_tb) {
+#else
     }
 
     /* if no code remaining, no need to continue to use slow writes */
@@ -1915,6 +2134,7 @@ tb_invalidate_phys_page_range__locked(struct page_collection *pages,
 #endif
     }
     if (page_is_clean) {
+#endif
         tlb_unprotect_code(start);
     }
 
@@ -2018,6 +2238,7 @@ void tb_invalidate_phys_range_fast(ram_addr_t ram_addr,
     page_collection_unlock(pages);
 }
 
+#ifndef CONFIG_LATS_AARCH64
 void page_print_tb(uint64_t page)
 {
     struct PageDesc *p = page_find(page >> 12);
@@ -2045,4 +2266,5 @@ out:
     return;
 }
 
+#endif
 #endif /* CONFIG_USER_ONLY */
