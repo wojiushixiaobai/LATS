@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Compare AArch64 TB entry states with and without native ADDI.D lowering."""
+"""Compare AArch64 TB entry states with and without LATA integer lowering."""
 
 import os
 import re
@@ -37,8 +37,10 @@ def run_guest(kernel, enabled, thread=None):
 
     # Check dependent writes and both versions of the patched block.
     ops = re.findall(r"^ lata_addi (\S+)", trace, re.MULTILINE)
-    reg_ops = re.findall(r"^ lata_(add|sub) ", trace, re.MULTILINE)
-    if reg_ops != (["add", "sub"] if enabled and not thread else []):
+    reg_ops = re.findall(r"^ lata_(?!addi )([a-z]+) ", trace, re.MULTILINE)
+    logic = ["and", "or", "xor", "andc", "orc"]
+    expected_regs = logic + ["add"] + logic + ["add", "sub"]
+    if reg_ops != (expected_regs if enabled and not thread else []):
         sys.exit(f"enabled={enabled} unexpected register ops: {reg_ops}")
     if thread:
         expected = [f"x11,x10,${i:#x}" for i in range(1, 65)] if enabled else []

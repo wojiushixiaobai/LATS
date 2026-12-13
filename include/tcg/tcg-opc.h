@@ -307,6 +307,11 @@ DEF(last_generic, 0, 0, 0, TCG_OPF_NOT_PRESENT)
 DEF(lata_addi, 1, 1, 1, IMPL64)
 DEF(lata_add, 1, 2, 0, IMPL64)
 DEF(lata_sub, 1, 2, 0, IMPL64)
+DEF(lata_and, 1, 2, 0, IMPL64)
+DEF(lata_or, 1, 2, 0, IMPL64)
+DEF(lata_xor, 1, 2, 0, IMPL64)
+DEF(lata_andc, 1, 2, 0, IMPL64)
+DEF(lata_orc, 1, 2, 0, IMPL64)
 #endif
 
 #ifdef TCG_TARGET_INTERPRETER

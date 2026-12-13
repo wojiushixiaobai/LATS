@@ -34,6 +34,7 @@ TCG 执行基线，再逐步验证 LATA 翻译结果。构建方法见
 | 1. 固化内存回归 | 保存可审查的客户机源码与生成方法。在单线程和多线程 TCG 下检查跨页访存、循环、LDXR/STXR。错误和超时必须令测试失败。 | [Issue #6](https://github.com/wojiushixiaobai/LATS/issues/6) |
 | 2. 启动 Linux | 固定内核、initramfs、校验值与命令行。串口到达用户态后核对在线 CPU 数、时钟与内存，完成关机。保留单核和双核日志。 | [Issue #7](https://github.com/wojiushixiaobai/LATS/issues/7) |
 | 3. 试接 LATA | 增加可选整数基本块翻译，验证状态同步和整块回退。同一输入分别运行纯 TCG 和候选后端，比较可见状态。 | [Issue #8](https://github.com/wojiushixiaobai/LATS/issues/8) |
+| 4. 扩展整数块 | 混合逻辑和算术指令，核对 W/X 数据依赖、标志和整块回退，复测双核改码及 Linux 启动。 | [Issue #11](https://github.com/wojiushixiaobai/LATS/issues/11) |
 
 阶段 1 和 2 可独立推进。阶段 3 先以裸机用例验证翻译边界，再复用
 阶段 2 的 Linux 镜像排查系统行为差异。Android 启动与应用兼容性另行评估。
@@ -80,16 +81,17 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
 不依赖 LATA 的固定寄存器映射。两条路径可生成相同机器码。
 
 - **入口与回退**　只接受连续一条或多条不改标志的 32 位或 64 位
-  `ADD/SUB` 后接直接分支 `B` 的 TB。立即数的带符号增量限于 -2048 至
-  2047。寄存器形式要求移位量为零且不扩展。排除寄存器编号 31（SP 或
-  ZR）。单步或非零 BTYPE 走原路径。
+  `ADD/SUB`、`AND/ORR/EOR/BIC/ORN` 后接直接分支 `B` 的 TB。
+  仅加减支持立即数，带符号增量限于 -2048 至 2047。寄存器形式要求
+  移位量为零且不扩展。排除寄存器编号 31（SP 或 ZR）。单步或非零 BTYPE 走原路径。
   [ARM 前端](../target/arm/tcg/translate-a64.c) 在当前 TB 的 TCG 内存池
   中记录连续符合条件的操作与立即数。仅当分支前每条指令都符合条件时，
-  才原位改为 `lata_addi`、`lata_add` 或 `lata_sub`，保持执行顺序。
+  才原位改为对应的 `lata_*` 操作，保持执行顺序。
   中途截断、异常、访存或其他指令均保留整个 TB 的原始 IR，
-  后续算术指令也不会单独改写。
+  例如遇到 EON 或带非零移位量的 EOR 时，前后操作均不改写。
 - **状态与出口**　[LoongArch 后端](../tcg/loongarch64/tcg-target.c.inc)
-  发出 `ADDI.D`、`ADD.D` 或 `SUB.D`，使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
+  发出 `ADDI.D`、`ADD.D`、`SUB.D`、`AND`、`OR`、`XOR`、`ANDN` 或 `ORN`。
+  使用 TCG 的 `cpu_X` 全局量读写 `CPUARMState.xregs`。
   每次写 W 寄存器后保留原有的 32 位零扩展，后续指令可直接读取 X 寄存器。
   不修改 NF、ZF、CF、VF。保留每条指令的 `insn_start`、TB 入口中断检查
   和 `gen_goto_tb`。PC 相对模式在链接前更新 PC，其他模式在未链接出口

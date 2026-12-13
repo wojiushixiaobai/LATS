@@ -18,14 +18,34 @@ chain:
 	add	x17, x2, #2
 	sub	x17, x17, #1
 	add	x18, x17, #8
+	b	logic
+logic:
+	and	x12, x2, x18
+	orr	x13, x2, x18
+	eor	w14, w13, w12
+	bic	x20, x13, x14
+	orn	w10, w12, w12
+	add	x12, x12, x18
+	b	logic_widths
+logic_widths:
+	and	w3, w2, w18
+	orr	w3, w3, w2
+	eor	x3, x3, x13
+	bic	w4, w13, w12
+	orn	x4, x3, x4
 	b	interrupted
 
 /* Reject the entire prefix and suffix around the unsupported operation. */
 interrupted:
 	add	x21, x2, #7
 	add	x22, x21, #8
-	eor	x23, x22, x17
+	eor	x23, x22, x17, ror #1
 	add	x24, x23, #9
+	b	inverted
+inverted:
+	and	x3, x3, x4
+	eon	x3, x3, x4
+	orr	x3, x3, x4
 	b	page_tail
 
 /* The immediate exceeds the signed ADDI.D range. */
@@ -60,6 +80,19 @@ resume:
 	cbnz	x29, failed
 	cmp	x30, #4
 	b.ne	failed
+	cmp	x12, #13
+	b.ne	failed
+	cmn	x13, #1
+	b.ne	failed
+	mov	x11, #0xffffffff
+	cmp	x10, x11
+	b.ne	failed
+	sub	x11, x11, #6
+	cmp	x14, x11
+	b.ne	failed
+	mvn	x11, x11
+	cmp	x20, x11
+	b.ne	failed
 	mov	x14, #0x100000000
 	add	x12, x14, #7
 	cmp	x28, x12
@@ -76,6 +109,17 @@ resume:
 	b.ne	failed
 	mov	x14, #0x60000000
 	cmp	x6, x14
+	b.ne	failed
+	b	flags
+flags:
+	orr	x12, x2, x18
+	bics	x13, x12, x12
+	eor	x14, x12, x13
+	b	check_flags
+check_flags:
+	b.ne	failed
+	cbnz	x13, failed
+	cmn	x14, #1
 	b.ne	failed
 	mov	x10, #0
 	b	patch

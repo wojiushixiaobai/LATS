@@ -4517,6 +4517,25 @@ static void disas_logic_reg(DisasContext *s, uint32_t insn)
         break;
     }
 
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (lata_candidate(s) && !shift_amount && opc != 3 &&
+        rd != 31 && rn != 31 && rm != 31) {
+        static const TCGOpcode logic[] = {
+            [0] = INDEX_op_lata_and,
+            [1] = INDEX_op_lata_or,
+            [2] = INDEX_op_lata_xor,
+            [4] = INDEX_op_lata_andc,
+            [5] = INDEX_op_lata_orc,
+        };
+        unsigned op = opc | (invert << 2);
+
+        /* EON needs more than one LoongArch instruction. */
+        if (op < ARRAY_SIZE(logic)) {
+            lata_record(s, logic[op], 0);
+        }
+    }
+#endif
+
     if (!sf) {
         tcg_gen_ext32u_i64(tcg_rd, tcg_rd);
     }
