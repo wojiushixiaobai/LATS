@@ -395,6 +395,8 @@ select_sp:
 	mrs	x19, nzcv
 	b	selected
 selected:
+	b	conditional_compare
+checked:
 	mov	x0, #4
 	adr	x1, message
 	hlt	#0xf000
@@ -435,5 +437,46 @@ page_tail:
 	add	x26, x25, #11
 	b	wide
 
+
+/* Keep the exception vectors and self-modifying code at fixed offsets. */
+conditional_compare:
+	mov	x0, #0
+	mov	x1, #1
+	mov	x2, #-1
+	mov	x3, #0x80000000
+	b	literals
+literals:
+	.irp	value, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+	cmp	x0, x1
+	ccmp	w0, w1, #\value, hi
+	mrs	x4, nzcv
+	lsr	x4, x4, #28
+	cmp	x4, #\value
+	b.ne	failed
+	cmp	w3, #1
+	ccmn	x2, #1, #\value, ge
+	mrs	x4, nzcv
+	lsr	x4, x4, #28
+	cmp	x4, #\value
+	b.ne	failed
+	.endr
+	/* True comparisons must export arithmetic flags instead. */
+	cmp	w3, w1
+	ccmp	x0, #1, #0, lt
+	mrs	x5, nzcv
+	cmp	x1, #1
+	ccmn	w2, w1, #0, eq
+	mrs	x6, nzcv
+	cmp	x0, x1
+	ccmp	x1, x0, #0, al
+	mrs	x7, nzcv
+	cmp	x1, x2
+	ccmn	w3, #1, #0, nv
+	mrs	x8, nzcv
+	cmp	x0, x1
+	mov	x0, x1
+	ccmp	x0, x1, #9, eq
+	mrs	x9, nzcv
+	b	checked
 .data
 data:	.quad 0

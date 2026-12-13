@@ -71,6 +71,10 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                     "ge", "lt", "gt", "le"} if cmpbr and not step else set()
         if direct != expected:
             sys.exit(f"{cmpbr=} {step=} {direct=} {expected=}")
+        # Each CCMP HI literal uses the inverted unsigned predicate.
+        masks = re.findall(r"^ setcond_i64 \w+,x0,x1,leu ", trace, re.M)
+        if len(masks) != (16 if cmpbr and not step else 0):
+            sys.exit(f"{cmpbr=} {step=} unexpected CCMP predicates: {masks}")
         for op in ("brcond_i64 sp,$0xfff,leu,", "brcond_i64 x21,$0xfff000,ne,",
                    "brcond_i64 x22,$0x0,gt,", "movcond_i64 x4,x0,x1,x0,x1,gtu"):
             if (f" {op}" in trace) != (cmpbr and not step):

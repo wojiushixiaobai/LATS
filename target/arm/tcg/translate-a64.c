@@ -4993,6 +4993,32 @@ static void disas_evaluate_into_flags(DisasContext *s, uint32_t insn)
     tcg_gen_xor_i32(cpu_VF, cpu_VF, cpu_NF);
 }
 
+static TCGv_i64 direct_cmp_operands(DisasContext *s, DisasCompare64 *c,
+                                    int cond)
+{
+#ifdef TCG_TARGET_HAS_lata_ir2
+    c->cond = adjacent_cmp_cond(s, cond);
+    if (c->cond != TCG_COND_NEVER) {
+        TCGv_i64 rhs;
+
+        if (s->cmp_sf) {
+            c->value = s->cmp_lhs;
+            return s->cmp_rhs;
+        }
+        /*
+         * The compare width is independent of the consumer. Extending
+         * both operands alike preserves unsigned ordering too.
+         */
+        c->value = tcg_temp_new_i64();
+        rhs = tcg_temp_new_i64();
+        tcg_gen_ext32s_i64(c->value, s->cmp_lhs);
+        tcg_gen_ext32s_i64(rhs, s->cmp_rhs);
+        return rhs;
+    }
+#endif
+    return NULL;
+}
+
 /* Conditional compare (immediate / register)
  *  31 30 29 28 27 26 25 24 23 22 21  20    16 15  12  11  10  9   5  4 3   0
  * +--+--+--+------------------------+--------+------+----+--+------+--+-----+
@@ -5004,8 +5030,8 @@ static void disas_cc(DisasContext *s, uint32_t insn)
 {
     unsigned int sf, op, y, cond, rn, nzcv, is_imm;
     TCGv_i32 tcg_t0, tcg_t1, tcg_t2;
-    TCGv_i64 tcg_tmp, tcg_y, tcg_rn;
-    DisasCompare c;
+    TCGv_i64 tcg_tmp, tcg_y, tcg_rn, rhs;
+    DisasCompare64 cmp;
 
     if (!extract32(insn, 29, 1)) {
         unallocated_encoding(s);
@@ -5025,8 +5051,18 @@ static void disas_cc(DisasContext *s, uint32_t insn)
 
     /* Set T0 = !COND.  */
     tcg_t0 = tcg_temp_new_i32();
-    arm_test_cc(&c, cond);
-    tcg_gen_setcondi_i32(tcg_invert_cond(c.cond), tcg_t0, c.value, 0);
+    rhs = direct_cmp_operands(s, &cmp, cond);
+    if (rhs) {
+        TCGv_i64 pred = tcg_temp_new_i64();
+
+        tcg_gen_setcond_i64(tcg_invert_cond(cmp.cond), pred, cmp.value, rhs);
+        tcg_gen_extrl_i64_i32(tcg_t0, pred);
+    } else {
+        DisasCompare c;
+
+        arm_test_cc(&c, cond);
+        tcg_gen_setcondi_i32(tcg_invert_cond(c.cond), tcg_t0, c.value, 0);
+    }
 
     /* Load the arguments for the new comparison.  */
     if (is_imm) {
@@ -5093,32 +5129,6 @@ static void disas_cc(DisasContext *s, uint32_t insn)
     }
 }
 
-static TCGv_i64 gen_csel_cond(DisasContext *s, DisasCompare64 *c, int cond)
-{
-#ifdef TCG_TARGET_HAS_lata_ir2
-    c->cond = adjacent_cmp_cond(s, cond);
-    if (c->cond != TCG_COND_NEVER) {
-        TCGv_i64 rhs;
-
-        if (s->cmp_sf) {
-            c->value = s->cmp_lhs;
-            return s->cmp_rhs;
-        }
-        /*
-         * The compare width is independent of the select width. Extending
-         * both operands alike preserves unsigned ordering too.
-         */
-        c->value = tcg_temp_new_i64();
-        rhs = tcg_temp_new_i64();
-        tcg_gen_ext32s_i64(c->value, s->cmp_lhs);
-        tcg_gen_ext32s_i64(rhs, s->cmp_rhs);
-        return rhs;
-    }
-#endif
-    a64_test_cc(c, cond);
-    return tcg_constant_i64(0);
-}
-
 /* Conditional select
  *   31   30  29  28             21 20  16 15  12 11 10 9    5 4    0
  * +----+----+---+-----------------+------+------+-----+------+------+
@@ -5146,7 +5156,11 @@ static void disas_cond_select(DisasContext *s, uint32_t insn)
 
     tcg_rd = cpu_reg(s, rd);
 
-    rhs = gen_csel_cond(s, &c, cond);
+    rhs = direct_cmp_operands(s, &c, cond);
+    if (!rhs) {
+        a64_test_cc(&c, cond);
+        rhs = tcg_constant_i64(0);
+    }
 
     if (rn == 31 && rm == 31 && (else_inc ^ else_inv)) {
         /* CSET & CSETM.  */
