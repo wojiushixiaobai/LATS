@@ -522,6 +522,24 @@ bad_shift:
 	b.ne	failed
 	lsr	x9, x9, #26
 	cbnz	x9, failed
+	mov	x15, sp
+	mov	x16, #-1
+	mov	sp, x16
+	b	imm_flags
+imm_flags:
+	adds	w17, wsp, #1
+	b.cc	failed
+	cbnz	x17, failed
+	subs	x18, sp, #4095, lsl #12
+	b.cc	failed
+	mov	sp, x15
+	adds	x16, x16, #1
+	b.ne	failed
+	subs	w16, w16, #4095
+	b.cs	failed
+	cmn	x16, #4095
+	mrs	x19, nzcv
 	b	checked
+
 .data
 data:	.quad 0

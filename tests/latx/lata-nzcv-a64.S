@@ -2,7 +2,8 @@
 .global _start
 _start:
 	adr	x10, vectors
-	adr	x11, vectors_end
+	adrp	x11, vectors_end
+	add	x11, x11, :lo12:vectors_end
 	b	next
 next:
 	ldp	x0, x1, [x10]
@@ -35,6 +36,9 @@ next:
 	check	\op, \dst, \lhs, w1, sxth, 4
 	check	\op, \dst, \lhs, w1, uxtw, 4
 	check	\op, \dst, \lhs, w1, sxtw, 0
+	check	\op, \dst, \lhs, #0, lsl, 0
+	check	\op, \dst, \lhs, #4095, lsl, 0
+	check	\op, \dst, \lhs, #4095, lsl, 12
 	.endr
 	.endm
 	width	w2, w0, w1, 31

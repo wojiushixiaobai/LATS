@@ -53,7 +53,7 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
     widths = set()
     if lbt and hwcap & (1 << 11):
         widths.add("0")
-        if not thread and hwcap & (1 << 10):
+        if hwcap & (1 << 10):
             widths.add("1")
     matches = re.findall(r"^ lbt_(add|sub) .*?,\$0x([01]) ", trace, re.M)
     ops = set(matches)
@@ -63,7 +63,7 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         sys.exit(f"{lbt=} {thread=} {ops=} {expected=}")
 
     if vectors:
-        if any(matches.count(op) != 10 for op in expected):
+        if any(matches.count(op) != 13 for op in expected):
             sys.exit(f"{lbt=} unexpected operand coverage: {matches}")
         return
 
@@ -180,10 +180,11 @@ def build_vectors(path):
                 last = bits - 1
                 high = (b >> last) & 1
                 for sub in (False, True):
-                    for rhs in (b, b << last, high, -high, *extended):
+                    for rhs in (b, b << last, high, -high, *extended,
+                                0, 4095, 4095 << 12):
                         values.extend(arithmetic(a, rhs, bits, sub))
             msg = f"#{index} {a:016x} {b:016x}\n".encode()
-            out.write(struct.pack("<82Q48s", *values, msg))
+            out.write(struct.pack("<106Q48s", *values, msg))
     return len(pairs)
 
 
@@ -217,4 +218,4 @@ with tempfile.TemporaryDirectory() as directory:
     build_guest(kernel, "lata-nzcv-a64.S")
     for lbt in (False, True):
         run_guest(kernel, False, lbt=lbt, vectors=True)
-        print(f"{lbt=} {count * 40} arithmetic results and NZCV verified")
+        print(f"{lbt=} {count * 52} arithmetic results and NZCV verified")

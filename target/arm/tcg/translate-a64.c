@@ -4021,8 +4021,6 @@ TRANS_FEAT(STZG, aa64_mte_insn_reg, do_STG, a, true, false)
 TRANS_FEAT(ST2G, aa64_mte_insn_reg, do_STG, a, false, true)
 TRANS_FEAT(STZ2G, aa64_mte_insn_reg, do_STG, a, true, true)
 
-typedef void ArithTwoOp(TCGv_i64, TCGv_i64, TCGv_i64);
-
 #ifdef TCG_TARGET_HAS_lata_ir2
 /* CMP has no register writeback. Keep its normal NZCV on both exits. */
 static void record_cmp(DisasContext *s, bool sf, TCGv_i64 lhs, TCGv_i64 rhs)
@@ -4056,20 +4054,58 @@ static void lata_record(DisasContext *s, TCGOpcode opcode, int imm)
 }
 #endif
 
-static bool gen_rri(DisasContext *s, arg_rri_sf *a,
-                    bool rd_sp, bool rn_sp, ArithTwoOp *fn)
+static void gen_add_sub_cc(DisasContext *s, bool sf, bool sub_op, int rd,
+                           TCGv_i64 result, TCGv_i64 lhs, TCGv_i64 rhs)
 {
-    TCGv_i64 tcg_rn = rn_sp ? cpu_reg_sp(s, a->rn) : cpu_reg(s, a->rn);
-    TCGv_i64 tcg_rd = rd_sp ? cpu_reg_sp(s, a->rd) : cpu_reg(s, a->rd);
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (sub_op && rd == 31) {
+        record_cmp(s, sf, lhs, rhs);
+    }
+    if (lbt_nzcv_bits >= (sf ? 64 : 32)) {
+        TCGv_i64 flags = tcg_temp_new_i64();
+
+        tcg_gen_op4i_i64(sub_op ? INDEX_op_lbt_sub : INDEX_op_lbt_add,
+                         flags, lhs, rhs, sf);
+
+        /* Only bit 31 is significant in NF and VF. ZF is zero for Z. */
+        tcg_gen_extrl_i64_i32(cpu_NF, flags);
+        tcg_gen_shli_i32(cpu_VF, cpu_NF, 3);
+        tcg_gen_extract_i32(cpu_ZF, cpu_NF, 30, 1);
+        tcg_gen_xori_i32(cpu_ZF, cpu_ZF, 1);
+        tcg_gen_extract_i32(cpu_CF, cpu_NF, 29, 1);
+        if (sub_op) {
+            /* Direct SUB reports borrow. AArch64 C means no borrow. */
+            tcg_gen_xori_i32(cpu_CF, cpu_CF, 1);
+            tcg_gen_sub_i64(result, lhs, rhs);
+        } else {
+            tcg_gen_add_i64(result, lhs, rhs);
+        }
+        return;
+    }
+#endif
+    if (sub_op) {
+        gen_sub_CC(sf, result, lhs, rhs);
+    } else {
+        gen_add_CC(sf, result, lhs, rhs);
+    }
+}
+
+static bool gen_rri(DisasContext *s, arg_rri_sf *a, bool sub_op, bool setflags)
+{
+    TCGv_i64 tcg_rn = cpu_reg_sp(s, a->rn);
+    TCGv_i64 tcg_rd = setflags ? cpu_reg(s, a->rd) : cpu_reg_sp(s, a->rd);
     TCGv_i64 tcg_imm = tcg_constant_i64(a->imm);
 
-    fn(tcg_rd, tcg_rn, tcg_imm);
-#ifdef TCG_TARGET_HAS_lata_ir2
-    if (a->rd == 31 && (fn == gen_sub32_CC || fn == gen_sub64_CC)) {
-        record_cmp(s, a->sf, tcg_rn, tcg_imm);
+    if (setflags) {
+        gen_add_sub_cc(s, a->sf, sub_op, a->rd, tcg_rd, tcg_rn, tcg_imm);
+    } else if (sub_op) {
+        tcg_gen_sub_i64(tcg_rd, tcg_rn, tcg_imm);
+    } else {
+        tcg_gen_add_i64(tcg_rd, tcg_rn, tcg_imm);
     }
+#ifdef TCG_TARGET_HAS_lata_ir2
     /* Keep the original IR until the terminating branch confirms the TB. */
-    if (lata_candidate(s) && rd_sp && a->rn != 31 && a->rd != 31) {
+    if (!setflags && lata_candidate(s) && a->rn != 31 && a->rd != 31) {
         TCGOp *op = tcg_last_op();
         int imm = op->opc == INDEX_op_sub_i64 ? -a->imm : a->imm;
 
@@ -4108,10 +4144,10 @@ static bool trans_ADRP(DisasContext *s, arg_ri *a)
 /*
  * Add/subtract (immediate)
  */
-TRANS(ADD_i, gen_rri, a, 1, 1, tcg_gen_add_i64)
-TRANS(SUB_i, gen_rri, a, 1, 1, tcg_gen_sub_i64)
-TRANS(ADDS_i, gen_rri, a, 0, 1, a->sf ? gen_add64_CC : gen_add32_CC)
-TRANS(SUBS_i, gen_rri, a, 0, 1, a->sf ? gen_sub64_CC : gen_sub32_CC)
+TRANS(ADD_i, gen_rri, a, false, false)
+TRANS(SUB_i, gen_rri, a, true, false)
+TRANS(ADDS_i, gen_rri, a, false, true)
+TRANS(SUBS_i, gen_rri, a, true, true)
 
 /*
  * Add/subtract (immediate, with tags)
@@ -4632,42 +4668,6 @@ static void disas_logic_reg(DisasContext *s, uint32_t insn)
     }
 }
 
-static void gen_add_sub_reg_cc(DisasContext *s, bool sf, bool sub_op, int rd,
-                               TCGv_i64 result, TCGv_i64 lhs, TCGv_i64 rhs)
-{
-#ifdef TCG_TARGET_HAS_lata_ir2
-    if (sub_op && rd == 31) {
-        record_cmp(s, sf, lhs, rhs);
-    }
-    if (lbt_nzcv_bits >= (sf ? 64 : 32)) {
-        TCGv_i64 flags = tcg_temp_new_i64();
-
-        tcg_gen_op4i_i64(sub_op ? INDEX_op_lbt_sub : INDEX_op_lbt_add,
-                         flags, lhs, rhs, sf);
-
-        /* Only bit 31 is significant in NF and VF. ZF is zero for Z. */
-        tcg_gen_extrl_i64_i32(cpu_NF, flags);
-        tcg_gen_shli_i32(cpu_VF, cpu_NF, 3);
-        tcg_gen_extract_i32(cpu_ZF, cpu_NF, 30, 1);
-        tcg_gen_xori_i32(cpu_ZF, cpu_ZF, 1);
-        tcg_gen_extract_i32(cpu_CF, cpu_NF, 29, 1);
-        if (sub_op) {
-            /* Direct SUB reports borrow. AArch64 C means no borrow. */
-            tcg_gen_xori_i32(cpu_CF, cpu_CF, 1);
-            tcg_gen_sub_i64(result, lhs, rhs);
-        } else {
-            tcg_gen_add_i64(result, lhs, rhs);
-        }
-        return;
-    }
-#endif
-    if (sub_op) {
-        gen_sub_CC(sf, result, lhs, rhs);
-    } else {
-        gen_add_CC(sf, result, lhs, rhs);
-    }
-}
-
 /*
  * Add/subtract (extended register)
  *
@@ -4726,7 +4726,7 @@ static void disas_add_sub_ext_reg(DisasContext *s, uint32_t insn)
             tcg_gen_add_i64(tcg_result, tcg_rn, tcg_rm);
         }
     } else {
-        gen_add_sub_reg_cc(s, sf, sub_op, rd, tcg_result, tcg_rn, tcg_rm);
+        gen_add_sub_cc(s, sf, sub_op, rd, tcg_result, tcg_rn, tcg_rm);
     }
 
     if (sf) {
@@ -4790,7 +4790,7 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
         }
 #endif
     } else {
-        gen_add_sub_reg_cc(s, sf, sub_op, rd, tcg_result, tcg_rn, tcg_rm);
+        gen_add_sub_cc(s, sf, sub_op, rd, tcg_result, tcg_rn, tcg_rm);
     }
 
     if (sf) {
