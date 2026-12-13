@@ -63,8 +63,8 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         sys.exit(f"{lbt=} {thread=} {ops=} {expected=}")
 
     if vectors:
-        if any(matches.count(op) != 4 for op in expected):
-            sys.exit(f"{lbt=} unexpected shift coverage: {matches}")
+        if any(matches.count(op) != 10 for op in expected):
+            sys.exit(f"{lbt=} unexpected operand coverage: {matches}")
         return
 
     # Only adjacent CMP can branch directly on its two inputs.
@@ -74,9 +74,11 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                     "ge", "lt", "gt", "le"} if cmpbr and not step else set()
         if direct != expected:
             sys.exit(f"{cmpbr=} {step=} {direct=} {expected=}")
-        shifted = re.search(r"^ brcond_i64 x21,tmp[0-9]+,leu,", trace, re.M)
-        if bool(shifted) != (cmpbr and not step):
-            sys.exit(f"{cmpbr=} {step=} unexpected shifted CMP lowering")
+        for reg in ("x21", "sp"):
+            direct = re.search(rf"^ brcond_i64 {reg},tmp[0-9]+,leu,",
+                               trace, re.M)
+            if bool(direct) != (cmpbr and not step):
+                sys.exit(f"{cmpbr=} {step=} unexpected CMP for {reg}")
         # Each CCMP HI literal uses the inverted unsigned predicate.
         masks = re.findall(r"^ setcond_i64 \w+,x0,x1,leu ", trace, re.M)
         if len(masks) != (16 if cmpbr and not step else 0):
@@ -170,14 +172,18 @@ def build_vectors(path):
             # Match the width macro in lata-nzcv-a64.S. At the maximum
             # shift, ASR yields -1 for negative inputs and 0 otherwise.
             values = [a, b]
+            b8, b16, b32 = b & 255, b & 65535, b & 0xffffffff
+            extended = (b8, ((b8 ^ 128) - 128) << 4,
+                        b16, ((b16 ^ 32768) - 32768) << 4,
+                        b32 << 4, (b32 ^ 0x80000000) - 0x80000000)
             for bits in (32, 64):
                 last = bits - 1
                 high = (b >> last) & 1
                 for sub in (False, True):
-                    for rhs in (b, b << last, high, -high):
+                    for rhs in (b, b << last, high, -high, *extended):
                         values.extend(arithmetic(a, rhs, bits, sub))
             msg = f"#{index} {a:016x} {b:016x}\n".encode()
-            out.write(struct.pack("<34Q48s", *values, msg))
+            out.write(struct.pack("<82Q48s", *values, msg))
     return len(pairs)
 
 
@@ -211,4 +217,4 @@ with tempfile.TemporaryDirectory() as directory:
     build_guest(kernel, "lata-nzcv-a64.S")
     for lbt in (False, True):
         run_guest(kernel, False, lbt=lbt, vectors=True)
-        print(f"{lbt=} {count * 16} arithmetic results and NZCV verified")
+        print(f"{lbt=} {count * 40} arithmetic results and NZCV verified")

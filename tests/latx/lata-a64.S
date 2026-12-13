@@ -419,7 +419,10 @@ vectors:
 	.space	0x200
 	mrs	x8, elr_el1
 	mrs	x9, esr_el1
+	tst	x9, #0xfc000000
+	b.eq	2f
 	tbz	x9, #31, 1f
+2:
 	add	x14, x8, #4
 	msr	elr_el1, x14
 1:
@@ -492,6 +495,33 @@ shift_compare:
 	adds	w21, w20, w21, lsr #31
 	subs	x20, x20, x21, lsl #1
 	mrs	x23, nzcv
+	mov	x15, sp
+	mov	x16, #0x100000000
+	mov	x17, #-1
+	mov	sp, x16
+	b	extended
+extended:
+	cmp	sp, w17, uxtw
+	b.ls	failed
+	cmp	wsp, w17, sxtb #4
+	b.le	failed
+	adds	x18, sp, x17, sxtx #4
+	mrs	x19, nzcv
+	subs	w17, wsp, w17, uxth
+	mrs	x20, nzcv
+	adds	x16, x16, xzr, uxtx
+	mrs	x21, nzcv
+	mov	sp, x15
+	cmp	x16, x16
+bad_shift:
+	/* ADDS X0, X1, W2, SXTW with a reserved shift of five. */
+	.inst	0xab22d420
+	b.ne	failed
+	adr	x12, bad_shift
+	cmp	x8, x12
+	b.ne	failed
+	lsr	x9, x9, #26
+	cbnz	x9, failed
 	b	checked
 .data
 data:	.quad 0

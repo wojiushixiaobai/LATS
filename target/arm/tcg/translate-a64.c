@@ -4632,6 +4632,42 @@ static void disas_logic_reg(DisasContext *s, uint32_t insn)
     }
 }
 
+static void gen_add_sub_reg_cc(DisasContext *s, bool sf, bool sub_op, int rd,
+                               TCGv_i64 result, TCGv_i64 lhs, TCGv_i64 rhs)
+{
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (sub_op && rd == 31) {
+        record_cmp(s, sf, lhs, rhs);
+    }
+    if (lbt_nzcv_bits >= (sf ? 64 : 32)) {
+        TCGv_i64 flags = tcg_temp_new_i64();
+
+        tcg_gen_op4i_i64(sub_op ? INDEX_op_lbt_sub : INDEX_op_lbt_add,
+                         flags, lhs, rhs, sf);
+
+        /* Only bit 31 is significant in NF and VF. ZF is zero for Z. */
+        tcg_gen_extrl_i64_i32(cpu_NF, flags);
+        tcg_gen_shli_i32(cpu_VF, cpu_NF, 3);
+        tcg_gen_extract_i32(cpu_ZF, cpu_NF, 30, 1);
+        tcg_gen_xori_i32(cpu_ZF, cpu_ZF, 1);
+        tcg_gen_extract_i32(cpu_CF, cpu_NF, 29, 1);
+        if (sub_op) {
+            /* Direct SUB reports borrow. AArch64 C means no borrow. */
+            tcg_gen_xori_i32(cpu_CF, cpu_CF, 1);
+            tcg_gen_sub_i64(result, lhs, rhs);
+        } else {
+            tcg_gen_add_i64(result, lhs, rhs);
+        }
+        return;
+    }
+#endif
+    if (sub_op) {
+        gen_sub_CC(sf, result, lhs, rhs);
+    } else {
+        gen_add_CC(sf, result, lhs, rhs);
+    }
+}
+
 /*
  * Add/subtract (extended register)
  *
@@ -4690,11 +4726,7 @@ static void disas_add_sub_ext_reg(DisasContext *s, uint32_t insn)
             tcg_gen_add_i64(tcg_result, tcg_rn, tcg_rm);
         }
     } else {
-        if (sub_op) {
-            gen_sub_CC(sf, tcg_result, tcg_rn, tcg_rm);
-        } else {
-            gen_add_CC(sf, tcg_result, tcg_rn, tcg_rm);
-        }
+        gen_add_sub_reg_cc(s, sf, sub_op, rd, tcg_result, tcg_rn, tcg_rm);
     }
 
     if (sf) {
@@ -4732,7 +4764,6 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
     TCGv_i64 tcg_rd = cpu_reg(s, rd);
     TCGv_i64 tcg_rn, tcg_rm;
     TCGv_i64 tcg_result;
-    bool use_lbt = false;
 
     if ((shift_type == 3) || (!sf && (imm6 > 31))) {
         unallocated_encoding(s);
@@ -4746,47 +4777,20 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
 
     tcg_result = tcg_temp_new_i64();
 
-#ifdef TCG_TARGET_HAS_lata_ir2
-    if (setflags && sub_op && rd == 31) {
-        record_cmp(s, sf, tcg_rn, tcg_rm);
-    }
-    use_lbt = setflags && lbt_nzcv_bits >= (sf ? 64 : 32);
-    if (use_lbt) {
-        TCGv_i64 flags = tcg_temp_new_i64();
-
-        tcg_gen_op4i_i64(sub_op ? INDEX_op_lbt_sub : INDEX_op_lbt_add,
-                         flags, tcg_rn, tcg_rm, sf);
-
-        /* Only bit 31 is significant in NF and VF. ZF is zero for Z. */
-        tcg_gen_extrl_i64_i32(cpu_NF, flags);
-        tcg_gen_shli_i32(cpu_VF, cpu_NF, 3);
-        tcg_gen_extract_i32(cpu_ZF, cpu_NF, 30, 1);
-        tcg_gen_xori_i32(cpu_ZF, cpu_ZF, 1);
-        tcg_gen_extract_i32(cpu_CF, cpu_NF, 29, 1);
-        if (sub_op) {
-            /* Direct SUB reports borrow. AArch64 C means no borrow. */
-            tcg_gen_xori_i32(cpu_CF, cpu_CF, 1);
-        }
-    }
-#endif
-    if (!setflags || use_lbt) {
+    if (!setflags) {
         if (sub_op) {
             tcg_gen_sub_i64(tcg_result, tcg_rn, tcg_rm);
         } else {
             tcg_gen_add_i64(tcg_result, tcg_rn, tcg_rm);
         }
 #ifdef TCG_TARGET_HAS_lata_ir2
-        if (!setflags && lata_candidate(s) && !imm6 &&
+        if (lata_candidate(s) && !imm6 &&
             rd != 31 && rn != 31 && rm != 31) {
             lata_record(s, sub_op ? INDEX_op_lata_sub : INDEX_op_lata_add, 0);
         }
 #endif
     } else {
-        if (sub_op) {
-            gen_sub_CC(sf, tcg_result, tcg_rn, tcg_rm);
-        } else {
-            gen_add_CC(sf, tcg_result, tcg_rn, tcg_rm);
-        }
+        gen_add_sub_reg_cc(s, sf, sub_op, rd, tcg_result, tcg_rn, tcg_rm);
     }
 
     if (sf) {

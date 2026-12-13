@@ -7,12 +7,13 @@ _start:
 next:
 	ldp	x0, x1, [x10]
 	/* Compare the full X register even after a W write. */
+	add	x9, x10, #16
 	.set	offset, 16
 	.macro	check op, dst, lhs, rhs, shift, amount
 	\op	\dst, \lhs, \rhs, \shift #\amount
 	mrs	x3, nzcv
 	adc	x7, xzr, xzr
-	ldp	x4, x5, [x10, #offset]
+	ldp	x4, x5, [x9], #16
 	.set	offset, offset + 16
 	ubfx	x8, x5, #29, #1
 	eor	x7, x7, x8
@@ -28,6 +29,12 @@ next:
 	check	\op, \dst, \lhs, \rhs, lsl, \last
 	check	\op, \dst, \lhs, \rhs, lsr, \last
 	check	\op, \dst, \lhs, \rhs, asr, \last
+	check	\op, \dst, \lhs, w1, uxtb, 0
+	check	\op, \dst, \lhs, w1, sxtb, 4
+	check	\op, \dst, \lhs, w1, uxth, 0
+	check	\op, \dst, \lhs, w1, sxth, 4
+	check	\op, \dst, \lhs, w1, uxtw, 4
+	check	\op, \dst, \lhs, w1, sxtw, 0
 	.endr
 	.endm
 	width	w2, w0, w1, 31
