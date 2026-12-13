@@ -148,6 +148,10 @@ LBT_ARM，X 还需要 LBT_X86。能力不足时对应宽度继续使用原 TCG�
 减法将借位取反得到架构 C。数值和 W 零扩展沿用 TCG。
 不跨指令复用宿主标志。
 
+LoongArch64 Linux 上的 `test-lbt-signal` 逐一写入 16 种 NZCV，
+在 SIGUSR1 处理函数中写入并读回相反值，返回后检查原值。缺少
+LBT_ARM 时跳过。该测试验证当前宿主的信号恢复行为。
+
 同一开关也适用于 ADCS 和 SBCS。每次从软件 CF 读取旧进位，在单个
 TCG 操作内连续发出 ARMMTFLAG、ARMADC.W 或 X86ADC.D、ARMMFFLAG。
 数值计算用完旧进位后才更新软件 NZCV。SBCS 沿用

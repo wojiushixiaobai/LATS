@@ -3984,6 +3984,11 @@ if 'CONFIG_LATS_AARCH64' in config_host
               emulators['lats-aarch64']],
        timeout: 40, suite: ['unit'])
   if host_arch == 'loongarch64' and not get_option('tcg_interpreter')
+    if host_machine.system() == 'linux'
+      test('test-lbt-signal',
+           executable('test-lbt-signal', 'tests/latx/test-lbt-signal.c'),
+           suite: ['unit'])
+    endif
     test('test-aarch64-lata', python,
          args: [files('tests/latx/test-aarch64-lata.py'),
                 emulators['lats-aarch64']],
