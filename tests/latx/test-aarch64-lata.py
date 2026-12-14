@@ -15,13 +15,14 @@ from pathlib import Path
 
 
 def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
-              cmpbr=False, result=False, vectors=False):
+              cmpbr=False, result=False, setarmj=False, vectors=False):
     log = kernel.with_suffix(".log")
     env = os.environ.copy()
     env.pop("LATS_AARCH64_LATA", None)
     env.pop("LATS_AARCH64_LBT", None)
     env["LATS_AARCH64_CMPBR"] = "1" if cmpbr else "0"
     env["LATS_AARCH64_RESULT_BRANCH"] = "1" if result else "0"
+    env["LATS_AARCH64_SETARMJ"] = "1" if setarmj else "0"
     if lbt:
         env["LATS_AARCH64_LBT"] = "1"
     if enabled:
@@ -89,7 +90,7 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                 sys.exit(f"{step=} {width=} unexpected carry ops: {matches}")
 
     # Match the IR of the executed TB at each fixed result_branch PC.
-    if not thread:
+    if not thread and not setarmj:
         for start, branch, reg, cond in [
                 (0x00, 0x04, "x23", "ne"), (0x0c, 0x18, "x24", "eq"),
                 (0x3c, 0x44, None, "ne"), (0x48, 0x4c, None, "ne"),
@@ -332,6 +333,17 @@ with tempfile.TemporaryDirectory() as directory:
                              f"\nCandidate:\n{got}")
             print(f"{step=} {enabled=} {lbt=} {cmpbr=} "
                   f"{result=} {len(baseline)} TBs matched")
+        if not step:
+            candidate = run_guest(kernel, False, lbt=True, setarmj=True)
+            for index, (ref, got) in enumerate(zip_longest(baseline, candidate)):
+                if ref != got:
+                    sys.exit(f"SETARMJ TB {index} differs:\nTCG:\n{ref}"
+                             f"\nCandidate:\n{got}")
+            log_text = kernel.with_suffix(".log").read_text()
+            if " lbt_setarmj " not in log_text:
+                sys.exit("expected lbt_setarmj in LBT=1 SETARMJ=1 trace")
+            print(f"step=False lbt=True setarmj=True "
+                  f"{len(baseline)} TBs matched")
     build_guest(kernel, "lata-smp-a64.S")
     for thread in ("single", "multi"):
         for enabled, lbt, cmpbr in modes:
