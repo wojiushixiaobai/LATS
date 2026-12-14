@@ -1424,6 +1424,12 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
             .operands = { a0, a1 },
         }));
         break;
+    case INDEX_op_lata_revbd:
+        tcg_out32(s, lata_assemble(&(LataInsn){
+            .opcode = LISA_REVB_D,
+            .operands = { a0, a1 },
+        }));
+        break;
 #endif
     case INDEX_op_add_i64:
         if (c2) {
@@ -1707,6 +1713,7 @@ static TCGConstraintSetIndex tcg_target_op_def(TCGOpcode op)
     case INDEX_op_lata_ori:
     case INDEX_op_lata_xori:
     case INDEX_op_lata_clzd:
+    case INDEX_op_lata_revbd:
         return C_O1_I1(r, r);
 #endif
     case INDEX_op_add_i64:

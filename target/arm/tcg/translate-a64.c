@@ -5345,6 +5345,11 @@ static void handle_rev64(DisasContext *s, unsigned int sf,
         return;
     }
     tcg_gen_bswap64_i64(cpu_reg(s, rd), cpu_reg(s, rn));
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (lata_candidate(s) && rd != 31 && rn != 31) {
+        lata_record(s, INDEX_op_lata_revbd, 0);
+    }
+#endif
 }
 
 /* REV with sf==0, opcode==2

@@ -846,6 +846,20 @@ clz_check:
 	b.ne	failed
 	cmp	x23, #64
 	b.ne	failed
+	b	rev_block
+
+/* 64-bit REV in a single LATA block. */
+.balign 64
+rev_block:
+	mov	x20, #0x1234
+	rev	x21, x20
+	b	rev_check
+
+rev_check:
+	mov	x27, #0x3412
+	lsl	x27, x27, #48
+	cmp	x21, x27
+	b.ne	failed
 	b	checked
 
 .data
