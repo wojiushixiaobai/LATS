@@ -615,7 +615,36 @@ zero_branch:
 	add	x13, x12, #3
 	cbz	x13, failed
 	b.ne	failed
+	b	direct_call
+direct_call:
+	add	x14, x13, #4
+	bl	direct_target
+direct_return:
+	adr	x16, direct_return
+	cmp	x30, x16
+	b.ne	failed
+	adr	x30, indirect_target
+	b	indirect_call
+indirect_call:
+	add	x17, x30, #5
+	blr	x30
+indirect_return:
+	adr	x16, indirect_return
+	cmp	x30, x16
+	b.ne	failed
+	add	x19, x18, #7
+	nop
+	add	x20, x19, #8
+	bl	fallback_target
 	b	checked
+direct_target:
+	add	x15, x30, #4
+	ret
+indirect_target:
+	add	x18, x17, #6
+	ret
+fallback_target:
+	ret
 
 .data
 data:	.quad 0

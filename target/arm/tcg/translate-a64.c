@@ -1440,6 +1440,7 @@ static bool trans_B(DisasContext *s, arg_i *a)
 
 static bool trans_BL(DisasContext *s, arg_i *a)
 {
+    lata_commit_block(s);
     gen_pc_plus_diff(s, cpu_reg(s, 30), curr_insn_len(s));
     reset_btype(s);
     gen_goto_tb(s, 0, a->imm);
@@ -1567,6 +1568,8 @@ static bool trans_BLR(DisasContext *s, arg_r *a)
 {
     TCGv_i64 dst = cpu_reg(s, a->rn);
     TCGv_i64 lr = cpu_reg(s, 30);
+
+    lata_commit_block(s);
     if (dst == lr) {
         TCGv_i64 tmp = tcg_temp_new_i64();
         tcg_gen_mov_i64(tmp, dst);
@@ -1581,6 +1584,7 @@ static bool trans_BLR(DisasContext *s, arg_r *a)
 
 static bool trans_RET(DisasContext *s, arg_r *a)
 {
+    lata_commit_block(s);
     gen_a64_set_pc(s, cpu_reg(s, a->rn));
     s->base.is_jmp = DISAS_JUMP;
     return true;

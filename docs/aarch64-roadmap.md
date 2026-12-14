@@ -85,7 +85,9 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
 
 - **入口与回退**　只接受连续一条或多条 32 位或 64 位
   `ADD/SUB`、`AND/ORR/EOR/BIC/ORN/ANDS/BICS` 后接 `B`、`B.cond`、
-  `CBZ/CBNZ` 或 `TBZ/TBNZ` 的 TB。比较零和位测试沿用原有的寄存器
+  `CBZ/CBNZ`、`TBZ/TBNZ`、`BL`、`BLR` 或 `RET` 的 TB。
+  调用和返回沿用 ARM 前端的 PC、LR 与 BTYPE 处理，`BLR X30` 在
+  写入返回地址前保存旧 X30 作为跳转目标。比较零和位测试沿用原有的寄存器
   宽度、位掩码和分支出口，不读取或改变 NZCV。
   加减立即数的带符号增量限于 -2048 至 2047。AND、ANDS、ORR、EOR
   支持解码后不超过 0xfff 的掩码。若前端已将 AND #255 折叠为零扩展，

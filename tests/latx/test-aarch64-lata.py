@@ -135,7 +135,8 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                 "x16,x2,$0x2", "x19,x16,$0xffffffffffffffff", "x27,x19,$0x1",
                 "lr,x29,$0x4", "x11,x5,$0x1", "x11,x5,$0x2",
                 "x18,x17,$0x17", "x9,x6,$0x1", "x9,x9,$0xffffffffffffffff",
-                "x10,x8,$0x1", "x11,x7,$0x1"] if enabled else []
+                "x10,x8,$0x1", "x11,x7,$0x1", "x14,x13,$0x4", "x15,lr,$0x4",
+                "x17,lr,$0x5", "x18,x17,$0x6"] if enabled else []
     fallback = ("x21,x2,$0x7", "x22,x21,$0x8", "x24,x23,$0x9",
                 "x25,x2,$0xa", "x26,x25,$0xb",
                 "x15,x2,$0x800", "x3,x2,$0x3",
@@ -143,7 +144,8 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                 "x12,x23,$0x13", "x14,x13,$0x14",
                 "x15,x14,$0x15", "x17,x16,$0x16",
                 "x20,x18,$0x18", "x25,x22,$0x19", "x26,x25,$0x1a",
-                "x12,x7,$0x2", "x13,x12,$0x3")
+                "x12,x7,$0x2", "x13,x12,$0x3",
+                "x19,x18,$0x7", "x20,x19,$0x8")
     if not step and (ops != expected or any(
             f" add_i64 {args} " not in trace for args in fallback)):
         sys.exit(f"enabled={enabled} unexpected lowering: {ops}\n{trace}")
