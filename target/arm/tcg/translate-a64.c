@@ -1486,7 +1486,7 @@ static bool trans_TBZ(DisasContext *s, arg_tbz *a)
 }
 
 #ifdef TCG_TARGET_HAS_lata_ir2
-static TCGCond adjacent_cmp_cond(DisasContext *s, unsigned cond)
+static TCGCond recorded_cmp_cond(DisasContext *s, unsigned cond)
 {
     static const TCGCond cmp_cond[] = {
         TCG_COND_EQ, TCG_COND_NE, TCG_COND_GEU, TCG_COND_LTU,
@@ -1507,7 +1507,7 @@ static TCGCond adjacent_cmp_cond(DisasContext *s, unsigned cond)
 static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
 {
 #ifdef TCG_TARGET_HAS_lata_ir2
-    TCGCond cmp = adjacent_cmp_cond(s, cond);
+    TCGCond cmp = recorded_cmp_cond(s, cond);
 
     if (cmp != TCG_COND_NEVER) {
         if (s->cmp_sf) {
@@ -4113,6 +4113,11 @@ static bool gen_rri(DisasContext *s, arg_rri_sf *a, bool sub_op, bool setflags)
         tcg_gen_add_i64(tcg_rd, tcg_rn, tcg_imm);
     }
 #ifdef TCG_TARGET_HAS_lata_ir2
+    /* Register compares use snapshots, but immediate CMP can alias Rd. */
+    if (!setflags && s->cmp_branch_insn == s->base.num_insns &&
+        tcg_rd != s->cmp_lhs && tcg_rd != s->cmp_rhs) {
+        s->cmp_branch_insn++;
+    }
     /* Keep the original IR until the terminating branch confirms the TB. */
     if (!setflags && lata_candidate(s) && a->rn != 31 && a->rd != 31) {
         TCGOp *op = tcg_last_op();
@@ -5031,7 +5036,7 @@ static TCGv_i64 direct_cmp_operands(DisasContext *s, DisasCompare64 *c,
                                     int cond)
 {
 #ifdef TCG_TARGET_HAS_lata_ir2
-    c->cond = adjacent_cmp_cond(s, cond);
+    c->cond = recorded_cmp_cond(s, cond);
     if (c->cond != TCG_COND_NEVER) {
         TCGv_i64 rhs;
 

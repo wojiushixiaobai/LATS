@@ -174,7 +174,7 @@ TCG 操作内连续发出 ARMMTFLAG、ARMADC.W 或 X86ADC.D、ARMMFFLAG。
 每次运行核对 70080 项，W 写回检查整个 X 寄存器。遇到首个差异时打印从 0 开始的
 输入编号和两个十六进制操作数。
 
-## 相邻 CMP 和条件指令
+## CMP 和条件指令
 
 LoongArch64 宿主可独立设置 `LATS_AARCH64_CMPBR=1`。同一 TB 内移位
 寄存器、扩展寄存器或立即数形式的 CMP 紧接 B.cond 时，EQ/NE、CS/CC、
@@ -186,7 +186,11 @@ CMP 仍提交 NZCV，两个分支出口沿用原路径。
 同一开关也适用于 CMP 紧接 CSEL、CSINC、CSINV、CSNEG 及其别名，
 以及 CCMP 和 CCMN。条件取决于 CMP 的宽度，选择结果按目标宽度写回。
 条件比较仍按原路径计算新标志，条件为假时使用指令中的四位 NZCV。
-MI/PL、VS/VC、AL/NV、调试单步、跨 TB 或有间隔指令时保持原行为。
+
+CMP 与上述条件指令之间允许连续的 ADD/SUB 立即数指令（不置标志）。
+寄存器形式的 CMP 使用比较时的操作数快照。立即数 CMP 直接引用 Rn，
+若中间指令写入该寄存器（包括 W/X 别名及 WSP/SP），则回退到 NZCV。
+其他间隔指令、MI/PL、VS/VC、AL/NV、调试单步及跨 TB 保持原行为。
 默认关闭，可与 LBT 标志计算和 LATA 整数块选择组合使用。
 
 ## 提交与回归

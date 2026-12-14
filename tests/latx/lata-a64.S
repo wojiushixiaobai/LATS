@@ -395,6 +395,33 @@ select_sp:
 	mrs	x19, nzcv
 	b	selected
 selected:
+	/* Keep CMP across independent updates, including a W write. */
+	cmp	x2, x3
+	add	x6, x6, #1
+	sub	w7, w7, #1
+	csel	x20, x2, x3, lt
+	/* W writes alias X, and immediate CMP reads SP directly. */
+	mov	x21, #1
+	cmp	x21, #1
+	add	w21, w21, #1
+	csel	x22, x2, x3, eq
+	mov	x23, sp
+	mov	x24, #16
+	mov	sp, x24
+	cmp	sp, #16
+	sub	sp, sp, #16
+	csel	x24, x2, x3, eq
+	mov	sp, x23
+	cmp	x2, x3
+	adds	x25, x21, #1
+	csel	x26, x2, x3, lt
+	/* Register CMP retains the old value even when Rd aliases Rn. */
+	cmp	x21, x25
+	add	x21, x21, #2
+	csel	x27, x2, x3, lt
+	cmp	x2, x3
+	add	x6, x6, #1
+	b.ge	failed
 	b	conditional_compare
 checked:
 	mov	x0, #4

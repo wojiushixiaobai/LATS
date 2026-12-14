@@ -68,7 +68,7 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
             sys.exit(f"{lbt=} unexpected operand coverage: {matches}")
         return
 
-    # Only adjacent CMP can branch directly on its two inputs.
+    # Check direct comparisons and their single-instruction TB fallback.
     if not thread:
         direct = set(re.findall(r"^ brcond_i64 x0,x1,(\w+),", trace, re.M))
         expected = {"eq", "ne", "geu", "ltu", "gtu", "leu",
@@ -85,7 +85,9 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         if len(masks) != (16 if cmpbr and not step else 0):
             sys.exit(f"{cmpbr=} {step=} unexpected CCMP predicates: {masks}")
         for op in ("brcond_i64 sp,$0xfff,leu,", "brcond_i64 x21,$0xfff000,ne,",
-                   "brcond_i64 x22,$0x0,gt,", "movcond_i64 x4,x0,x1,x0,x1,gtu"):
+                   "brcond_i64 x22,$0x0,gt,", "movcond_i64 x4,x0,x1,x0,x1,gtu",
+                   "movcond_i64 x20,x2,x3,x2,x3,lt",
+                   "brcond_i64 x2,x3,ge,"):
             if (f" {op}" in trace) != (cmpbr and not step):
                 sys.exit(f"{cmpbr=} {step=} unexpected lowering for {op}")
 
