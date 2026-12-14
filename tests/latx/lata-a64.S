@@ -715,7 +715,30 @@ split_result:
 	b.vs	failed
 	adc	x24, xzr, xzr
 	cbz	x24, failed
+	adr	x25, words
+	mov	x28, #2
+	mov	w0, #0x41
+	b	store_loop
+
+/* Indexed wide character stores followed by a countdown. */
+.balign 64
+store_loop:
+	str	w0, [x25, x28, lsl #2]
+	subs	x28, x28, #1
+	b.ne	store_loop
+	mrs	x21, nzcv
+	mov	x22, #0x60000000
+	cmp	x21, x22
+	b.ne	failed
+	ldr	w22, [x25]
+	cbnz	w22, failed
+	ldp	w22, w23, [x25, #4]
+	cmp	w22, w0
+	b.ne	failed
+	cmp	w23, w0
+	b.ne	failed
 	b	checked
 
 .data
 data:	.quad 0
+words:	.word 0, 0, 0
