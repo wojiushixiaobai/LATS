@@ -737,6 +737,30 @@ store_loop:
 	b.ne	failed
 	cmp	w23, w0
 	b.ne	failed
+	mov	x28, #3
+	b	merge_literal
+
+/* CCMP replaces the nonzero SUBS result's flags with Z=C=V=1. */
+.balign 64
+merge_literal:
+	subs	x27, x28, #1
+	ccmp	x28, #0, #7, eq
+	b.ne	failed
+	mrs	x21, nzcv
+	mov	x22, #0x70000000
+	cmp	x21, x22
+	b.ne	failed
+	mov	x28, #1
+	b	merge_sum
+
+/* CCMN computes 1 + 1, clearing the Z set by SUBS. */
+.balign 64
+merge_sum:
+	subs	x27, x28, #1
+	ccmn	x28, #1, #4, eq
+	b.eq	failed
+	mrs	x21, nzcv
+	cbnz	x21, failed
 	b	checked
 
 .data
