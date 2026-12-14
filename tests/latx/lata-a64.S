@@ -704,6 +704,17 @@ result_borrow:
 	b.pl	failed
 	adc	x24, xzr, xzr
 	cbnz	x24, failed
+	mov	x22, #1
+	b	split_result
+
+/* Force a TB boundary between adjacent SUBS and B.NE. */
+.org 16384 - 4
+split_result:
+	subs	x22, x22, #1
+	b.ne	failed
+	b.vs	failed
+	adc	x24, xzr, xzr
+	cbz	x24, failed
 	b	checked
 
 .data

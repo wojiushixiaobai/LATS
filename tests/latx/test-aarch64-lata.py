@@ -84,7 +84,8 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         for start, branch, reg, cond in [
                 (0x00, 0x04, "x23", "ne"), (0x0c, 0x18, "x24", "eq"),
                 (0x3c, 0x44, None, "ne"), (0x48, 0x4c, None, "ne"),
-                (0x50, 0x54, "x23", "eq")]:
+                (0x50, 0x54, "x23", "eq"),
+                (0x1000, 0x1000, None, "ne")]:
             pc = 0x40083000 + (branch if step else start)
             before, marker, _ = trace.partition(f" PC={pc:016x} ")
             block = before.rsplit("OP after optimization", 1)[-1]
