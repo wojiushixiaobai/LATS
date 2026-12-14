@@ -179,6 +179,14 @@ TCG 操作内连续发出 ARMMTFLAG、ARMADC.W 或 X86ADC.D、ARMMFFLAG。
 每次运行核对 70080 项，W 写回检查整个 X 寄存器。遇到首个差异时打印从 0 开始的
 输入编号和两个十六进制操作数。
 
+[IR2 编码测试](../tests/latx/test-lata-encoding.c) 用 LLVM 19 独立生成的
+16 个指令字核对寄存器、条件和掩码字段，不执行这些宿主指令。
+[客体回归](../tests/latx/lata-nzcv-a64.S) 另用 MSR 写入每种 NZCV，
+核对 16 个条件的分支、条件选择及 CCMP/CCMN 合并结果。
+AL/NV 均为真，仅对其余 14 个条件测试需要反转谓词的别名。
+测试范围参考 [Berberis 7dda1ee](https://github.com/factfinding/platform_frameworks_libs_binary_translation/blob/7dda1ee54512b9937368210734464902f5942b4b/assembler/loongarch64_test.cc#L295-L368)，
+预期值由本地 LLVM 和 Python 模型分别给出。
+
 ## CMP 和条件指令
 
 LoongArch64 宿主可独立设置 `LATS_AARCH64_CMPBR=1`。同一 TB 内移位

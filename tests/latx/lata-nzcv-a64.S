@@ -57,8 +57,67 @@ next:
 	add	x10, x10, #(offset + 48)
 	eor	x4, x10, x11
 	cbnz	x4, next
+	/* One row per NZCV value and condition, in encoding order. */
+	.macro	expect reg
+	ldr	x13, [x9], #8
+	eor	x13, x13, \reg
+	cbnz	x13, bad_condition
+	.endm
+	adr	x9, conditions
+	mov	x0, #3
+	mov	x1, #-1
+	mov	x14, #16
+conditions_next:
+	.irp	cc,eq,ne,cs,cc,mi,pl,vs,vc,hi,ls,ge,lt,gt,le,al,nv
+	mov	x10, x9
+	ldr	x12, [x9], #8
+	msr	nzcv, x12
+	mov	x2, #1
+	b.\cc	1f
+	mov	x2, #0
+1:
+	expect	x2
+	csel	x2, x0, x1, \cc
+	expect	x2
+	csinc	w2, w1, w0, \cc
+	expect	x2
+	csinv	x2, x1, x0, \cc
+	expect	x2
+	csneg	w2, w1, w0, \cc
+	expect	x2
+	.ifnc	\cc, al
+	.ifnc	\cc, nv
+	cset	w2, \cc
+	expect	x2
+	csetm	x2, \cc
+	expect	x2
+	cinc	x2, x0, \cc
+	expect	x2
+	cinv	w2, w0, \cc
+	expect	x2
+	cneg	x2, x0, \cc
+	expect	x2
+	.endif
+	.endif
+	mrs	x2, nzcv
+	expect	x2
+	ccmp	xzr, #1, #5, \cc
+	mrs	x2, nzcv
+	expect	x2
+	msr	nzcv, x12
+	ccmn	w1, #1, #10, \cc
+	mrs	x2, nzcv
+	expect	x2
+	add	x9, x10, #144
+	.endr
+	sub	x14, x14, #1
+	cbnz	x14, conditions_next
 	adr	x1, message
 	adr	x6, success
+	b	report
+bad_condition:
+	add	x1, x10, #112
+	adr	x6, failure
 	b	report
 failed:
 	add	x1, x10, #offset
@@ -74,6 +133,8 @@ success: .quad 0x20026, 0
 failure: .quad 0x20026, 1
 message: .asciz "NZCV OK\n"
 .balign 8
+conditions:
+	.incbin "conditions.bin"
 vectors:
 	.incbin "nzcv.bin"
 vectors_end:

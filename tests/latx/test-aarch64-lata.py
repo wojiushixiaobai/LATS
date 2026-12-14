@@ -198,6 +198,29 @@ def arithmetic(lhs, rhs, bits, sub, carry_in=None):
     return result, flags
 
 
+def build_conditions(path):
+    with path.open("wb") as out:
+        for flags in range(16):
+            n, z, c, v = (bool(flags & bit) for bit in (8, 4, 2, 1))
+            predicates = (z, c, n, v, c and not z, n == v, n == v and not z)
+            for cc in range(16):
+                # Both AL and NV are unconditional in A64.
+                take = cc >= 14 or predicates[cc >> 1] != bool(cc & 1)
+                values = [flags << 28, take, 3 if take else -1,
+                          0xffffffff if take else 4, -1 if take else ~3,
+                          0xffffffff if take else 0xfffffffd]
+                if cc < 14:
+                    values.extend([take, -take, 3 + take,
+                                   0xfffffffc if take else 3,
+                                   -3 if take else 3])
+                values.extend([flags << 28, (8 if take else 5) << 28,
+                               (6 if take else 10) << 28])
+                msg = f"NZCV={flags:x} condition={cc:x}\n".encode()
+                words = [x & ((1 << 64) - 1) for x in values]
+                out.write(struct.pack("<14Q32s", *words,
+                                      *([0] * (14 - len(words))), msg))
+
+
 def build_vectors(path):
     edges = [0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff,
              1 << 32, (1 << 63) - 1, 1 << 63, (1 << 64) - 2, (1 << 64) - 1]
@@ -250,8 +273,10 @@ with tempfile.TemporaryDirectory() as directory:
             run_guest(kernel, enabled, thread, lbt=lbt, cmpbr=cmpbr)
             print(f"{thread=} {enabled=} {lbt=} {cmpbr=} "
                   "64 patches verified")
+    build_conditions(kernel.with_name("conditions.bin"))
     count = build_vectors(kernel.with_name("nzcv.bin"))
     build_guest(kernel, "lata-nzcv-a64.S")
     for lbt in (False, True):
         run_guest(kernel, False, lbt=lbt, vectors=True)
+        print(f"{lbt=} 256 NZCV/condition pairs verified")
         print(f"{lbt=} {count * 60} arithmetic results and NZCV verified")

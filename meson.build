@@ -3989,6 +3989,10 @@ if 'CONFIG_LATS_AARCH64' in config_host
            executable('test-lbt-signal', 'tests/latx/test-lbt-signal.c'),
            suite: ['unit'])
     endif
+    test('test-lata-encoding',
+         executable('test-lata-encoding', 'tests/latx/test-lata-encoding.c',
+                    dependencies: glib),
+         suite: ['unit'])
     test('test-aarch64-lata', python,
          args: [files('tests/latx/test-aarch64-lata.py'),
                 emulators['lats-aarch64']],
