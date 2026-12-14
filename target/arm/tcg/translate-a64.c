@@ -4943,9 +4943,18 @@ static void disas_adc_sbc(DisasContext *s, uint32_t insn)
 
 #ifdef TCG_TARGET_HAS_lata_ir2
     if (setflags && lbt_nzcv_bits >= (sf ? 64 : 32)) {
-        TCGv_i64 carry = tcg_temp_new_i64();
-        TCGv_i64 flags = tcg_temp_new_i64();
+        bool chained = s->carry_next_insn == s->base.num_insns;
+        TCGv_i64 carry, flags;
 
+        /* Avoid repeated flag imports and exports in a carry chain. */
+        s->carry_next_insn = s->base.num_insns + 1;
+        if (chained) {
+            gen_adc_CC(sf, tcg_rd, tcg_rn, tcg_y);
+            return;
+        }
+
+        carry = tcg_temp_new_i64();
+        flags = tcg_temp_new_i64();
         tcg_gen_extu_i32_i64(carry, cpu_CF);
         tcg_gen_shli_i64(carry, carry, 29);
         tcg_gen_op5i_i64(INDEX_op_lbt_adc, flags, tcg_rn, tcg_y, carry, sf);
@@ -14135,6 +14144,7 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
 #ifdef TCG_TARGET_HAS_lata_ir2
     dc->lata_ops = NULL;
     dc->lata_count = 0;
+    dc->carry_next_insn = 0;
     dc->cmp_branch_insn = 0;
 #endif
     dc->pc_save = dc->base.pc_first;

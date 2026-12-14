@@ -68,6 +68,16 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
             sys.exit(f"{lbt=} unexpected operand coverage: {matches}")
         return
 
+    if not thread and widths:
+        # Two mixed chains and three standalone carry instructions.
+        counts = {"0": 4, "1": 5} if step else {"0": 2, "1": 3}
+        if not step and "1" not in widths:
+            # With only ARM LBT, the first W after X starts a new chain.
+            counts["0"] += 1
+        for width in widths:
+            if matches.count(("adc", width)) != counts[width]:
+                sys.exit(f"{step=} {width=} unexpected carry ops: {matches}")
+
     # Check direct comparisons and their single-instruction TB fallback.
     if not thread:
         direct = set(re.findall(r"^ brcond_i64 x0,x1,(\w+),", trace, re.M))

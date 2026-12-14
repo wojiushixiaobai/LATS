@@ -154,7 +154,10 @@ LoongArch64 Linux 上的 `test-lbt-signal` 逐一写入 16 种 NZCV，
 在 SIGUSR1 处理函数中写入并读回相反值，返回后检查原值。缺少
 LBT_ARM 时跳过。该测试验证当前宿主的信号恢复行为。
 
-同一开关也适用于 ADCS 和 SBCS。每次从软件 CF 读取旧进位，在单个
+同一开关也适用于 ADCS 和 SBCS。同一 TB 内连续且宿主支持的进位指令
+仅首条使用 LBT，后续指令用 TCG 算术计算结果及标志，减少反复导入和
+导出硬件标志。间隔指令、宽度不受支持或 TB 结束会中断连续序列。
+使用 LBT 时从软件 CF 读取旧进位，在单个
 TCG 操作内连续发出 ARMMTFLAG、ARMADC.W 或 X86ADC.D、ARMMFFLAG。
 数值计算用完旧进位后才更新软件 NZCV。SBCS 沿用
 [补码加法](https://github.com/lat-opensource/lata/blob/a916b7af70240589ae8ab68f1f68d51f3a34ebc2/target/arm/lata/translator/translate-a64.c#L6820-L6835)

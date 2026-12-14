@@ -160,6 +160,7 @@ typedef struct DisasContext {
 #ifdef TCG_TARGET_HAS_lata_ir2
     struct LataOp *lata_ops;
     int lata_count;
+    int carry_next_insn;
     int cmp_branch_insn;
     TCGv_i64 cmp_lhs, cmp_rhs;
     TCGv_i32 cmp_lhs32, cmp_rhs32;

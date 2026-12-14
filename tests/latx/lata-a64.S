@@ -568,6 +568,14 @@ imm_flags:
 	mrs	x19, nzcv
 	mov	x0, #-1
 	mov	x1, #1
+	b	long_chain
+long_chain:
+	adcs	x12, x0, x1
+	sbcs	x13, x1, x12
+	adcs	w14, w12, w13
+	sbcs	w15, w14, w13
+	b	reset_carry
+reset_carry:
 	msr	nzcv, xzr
 	b	carry_chain
 carry_chain:
