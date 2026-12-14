@@ -811,6 +811,25 @@ shift_reg32_check:
 	mov	w27, #0xf8000000
 	cmp	x25, x27
 	b.ne	failed
+	b	mul_block
+
+/* 32-bit and 64-bit MUL in a single LATA block. */
+.balign 64
+mul_block:
+	mov	x20, #0x1234
+	mov	x21, #0x100000
+	mul	w22, w20, w21
+	mul	x23, x20, x21
+	b	mul_check
+
+mul_check:
+	mov	w27, #0x234
+	lsl	w27, w27, #20
+	cmp	x22, x27
+	b.ne	failed
+	lsl	x27, x20, #20
+	cmp	x23, x27
+	b.ne	failed
 	b	checked
 
 .data

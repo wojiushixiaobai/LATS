@@ -1372,7 +1372,9 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
     case INDEX_op_lata_slld:
     case INDEX_op_lata_srld:
     case INDEX_op_lata_srad:
-    case INDEX_op_lata_rotrd: {
+    case INDEX_op_lata_rotrd:
+    case INDEX_op_lata_mulw:
+    case INDEX_op_lata_muld: {
         static const LataOpcode opcodes[] = {
             [INDEX_op_lata_add - INDEX_op_lata_add] = LISA_ADD_D,
             [INDEX_op_lata_sub - INDEX_op_lata_add] = LISA_SUB_D,
@@ -1389,6 +1391,8 @@ static void tcg_out_op(TCGContext *s, TCGOpcode opc,
             [INDEX_op_lata_srld - INDEX_op_lata_add] = LISA_SRL_D,
             [INDEX_op_lata_srad - INDEX_op_lata_add] = LISA_SRA_D,
             [INDEX_op_lata_rotrd - INDEX_op_lata_add] = LISA_ROTR_D,
+            [INDEX_op_lata_mulw - INDEX_op_lata_add] = LISA_MUL_W,
+            [INDEX_op_lata_muld - INDEX_op_lata_add] = LISA_MUL_D,
         };
 
         tcg_out32(s, lata_assemble(&(LataInsn){
@@ -1685,6 +1689,8 @@ static TCGConstraintSetIndex tcg_target_op_def(TCGOpcode op)
     case INDEX_op_lata_srld:
     case INDEX_op_lata_srad:
     case INDEX_op_lata_rotrd:
+    case INDEX_op_lata_mulw:
+    case INDEX_op_lata_muld:
     case INDEX_op_lbt_add:
     case INDEX_op_lbt_sub:
         return C_O1_I2(r, rZ, rZ);

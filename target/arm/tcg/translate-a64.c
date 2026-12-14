@@ -4932,6 +4932,12 @@ static void disas_data_proc_3src(DisasContext *s, uint32_t insn)
     if (ra == 31 && !is_sub) {
         /* Special-case MADD with rA == XZR; it is the standard MUL alias */
         tcg_gen_mul_i64(cpu_reg(s, rd), tcg_op1, tcg_op2);
+#ifdef TCG_TARGET_HAS_lata_ir2
+        if (op_id < 0x42 && lata_candidate(s) &&
+            rd != 31 && rn != 31 && rm != 31) {
+            lata_record(s, sf ? INDEX_op_lata_muld : INDEX_op_lata_mulw, 0);
+        }
+#endif
     } else {
         tcg_gen_mul_i64(tcg_tmp, tcg_op1, tcg_op2);
         if (is_sub) {

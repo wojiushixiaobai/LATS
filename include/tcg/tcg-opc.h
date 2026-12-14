@@ -326,6 +326,8 @@ DEF(lata_slld, 1, 2, 0, IMPL64)
 DEF(lata_srld, 1, 2, 0, IMPL64)
 DEF(lata_srad, 1, 2, 0, IMPL64)
 DEF(lata_rotrd, 1, 2, 0, IMPL64)
+DEF(lata_mulw, 1, 2, 0, IMPL64)
+DEF(lata_muld, 1, 2, 0, IMPL64)
 #endif
 
 #ifdef TCG_TARGET_INTERPRETER
