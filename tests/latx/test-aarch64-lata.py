@@ -69,7 +69,10 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         lowered = ["and", "andc", "andi", "and", "andc"] * 2
         if logic != (lowered if enabled else []):
             sys.exit(f"{enabled=} unexpected logical ops: {logic}")
-        if any(matches.count(op) != (4 if op[0] == "adc" else 14)
+        # Four standalone ADCs and two chains starting at each width.
+        # Without X LBT, every W after X starts a new chain.
+        adc_count = 6 if "1" in widths else 10
+        if any(matches.count(op) != (adc_count if op[0] == "adc" else 14)
                for op in expected):
             sys.exit(f"{lbt=} unexpected operand coverage: {matches}")
         return
@@ -285,8 +288,15 @@ def build_vectors(path):
                     value = a & rhs & mask
                     nz = ((value >> last) << 31) | ((value == 0) << 30)
                     values.extend(((1 << 64) - 1 if discard else value, nz))
+            # ADCS -> SBCS -> ADCS. Pass on only the architectural C bit.
+            widths = ((32, 64), (64, 32))
+            for carry, (bits, other) in product((0, 1), widths):
+                u, flags = arithmetic(a, b, bits, False, carry)
+                v, flags = arithmetic(u, b, other, True, (flags >> 29) & 1)
+                values.extend((u, v))
+                values.extend(arithmetic(v, a, bits, False, (flags >> 29) & 1))
             msg = f"#{index} {a:016x} {b:016x}\n".encode()
-            out.write(struct.pack("<162Q48s", *values, msg))
+            out.write(struct.pack("<178Q48s", *values, msg))
     return len(pairs)
 
 
@@ -319,4 +329,5 @@ with tempfile.TemporaryDirectory() as directory:
     for enabled, lbt, result in product((False, True), repeat=3):
         run_guest(kernel, enabled, lbt=lbt, result=result, vectors=True)
         print(f"{enabled=} {lbt=} {result=} 256 NZCV/condition pairs "
-              f"and {count * 80} results with NZCV verified")
+              f"and {count * 80} individual operations, "
+              f"{count * 4} carry chains verified")

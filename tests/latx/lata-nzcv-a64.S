@@ -77,6 +77,26 @@ next:
 	.endm
 	width	w2, w0, w1, 31, wzr
 	width	x2, x0, x1, 63, xzr
+	/* Keep the three producers adjacent, then check both intermediates. */
+	.macro	chain first, other
+	adcs	\first\()12, \first\()0, \first\()1
+	sbcs	\other\()13, \other\()12, \other\()1
+	adcs	\first\()2, \first\()13, \first\()0
+	ldp	x4, x5, [x9], #16
+	.set	offset, offset + 16
+	eor	x4, x4, x12
+	eor	x5, x5, x13
+	orr	x4, x4, x5
+	cbnz	x4, failed
+	verify
+	.endm
+	mov	x6, #0x20000000
+	.irp	seed, xzr, x6
+	msr	nzcv, \seed
+	chain	w, x
+	msr	nzcv, \seed
+	chain	x, w
+	.endr
 	add	x10, x10, #(offset + 48)
 	eor	x4, x10, x11
 	cbnz	x4, next

@@ -182,7 +182,9 @@ TCG 操作内连续发出 ARMMTFLAG、ARMADC.W 或 X86ADC.D、ARMMFFLAG。
 逻辑测试预置 C 和 V，检查 W/X ANDS、BICS、TST 的 N/Z 及 C/V 清零，
 覆盖写入 ZR、立即数掩码、最大 ROR 和 ASR。核对 LATA 的 AND、ANDC、
 ANDI 发码以及移位回退。LATA、LBT 和结果分支开关的八种组合各核对
-117200 项，W 写回检查整个 X 寄存器。遇到首个差异时打印从 0 开始的
+117200 项单条操作及 5860 条进位链。每条链连续执行 ADCS、SBCS、ADCS，
+按 W/X/W 或 X/W/X 交替传递结果和 C。逐项检查两个中间值、最终结果、
+NZCV 和 ADC。W 写回检查整个 X 寄存器。遇到首个差异时打印从 0 开始的
 输入编号和两个十六进制操作数。
 
 [IR2 编码测试](../tests/latx/test-lata-encoding.c) 用 LLVM 19 独立生成的
