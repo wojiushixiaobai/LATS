@@ -85,6 +85,15 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                     "ge", "lt", "gt", "le"} if cmpbr and not step else set()
         if direct != expected:
             sys.exit(f"{cmpbr=} {step=} {direct=} {expected=}")
+        if cmpbr and not step:
+            # CMP W3,W1 feeds CSEL X10. X3 has only bit 32 set.
+            select = re.search(
+                r"^ ext32s_i64 tmp[0-9]+,x3 .*\n"
+                r" ext32s_i64 tmp[0-9]+,x1 .*\n"
+                r"(?: (?:----|mov_i64) .*\n|\n)*"
+                r" movcond_i64 x10,\w+,\w+,x1,x0,eq ", trace, re.M)
+            if not select:
+                sys.exit("W CMP did not share signed CSEL inputs")
         if cmpbr and not step and "0" not in widths:
             # W branches must reuse both inputs of the flag subtraction.
             shared = re.search(

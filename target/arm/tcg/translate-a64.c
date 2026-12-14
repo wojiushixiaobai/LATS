@@ -4794,10 +4794,24 @@ static void disas_add_sub_reg(DisasContext *s, uint32_t insn)
         return;
     }
 
-    tcg_rn = read_cpu_reg(s, rn, sf);
-    tcg_rm = read_cpu_reg(s, rm, sf);
-
-    shift_reg_imm(tcg_rm, tcg_rm, sf, shift_type, imm6);
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (cmp_branch_enabled && !sf && setflags && sub_op &&
+        rd == 31 && !imm6) {
+        /*
+         * Match direct_cmp_operands so TCG can fold its extensions.
+         * W flag generation and branches only consume the low words.
+         */
+        tcg_rn = tcg_temp_new_i64();
+        tcg_rm = tcg_temp_new_i64();
+        tcg_gen_ext32s_i64(tcg_rn, cpu_reg(s, rn));
+        tcg_gen_ext32s_i64(tcg_rm, cpu_reg(s, rm));
+    } else
+#endif
+    {
+        tcg_rn = read_cpu_reg(s, rn, sf);
+        tcg_rm = read_cpu_reg(s, rm, sf);
+        shift_reg_imm(tcg_rm, tcg_rm, sf, shift_type, imm6);
+    }
 
     tcg_result = tcg_temp_new_i64();
 
