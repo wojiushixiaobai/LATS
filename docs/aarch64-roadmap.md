@@ -220,6 +220,14 @@ W 操作、CMP、其他条件、间隔指令、单步和跨 TB 均沿用原路�
 是否使用目的寄存器和零，另行核对软件 NZCV 和异常返回。
 直接分支没有消除 ZF 的计算，不能据此推断性能收益。
 
+[Debian 客体实测](https://github.com/wojiushixiaobai/LATS/issues/40)
+在 C locale 下调用一次 `wcsftime`，将 2026-12-14 按
+`%^A %^B %^a %^b` 格式化为 `MONDAY DECEMBER MON DEC`。
+安装器 libc 中四处索引写入紧接 `SUBS X28, X28, #1` 和 `B.NE`。
+用 `-d exec,nochain` 分别观察到 6、8、3、3 次执行。
+结果分支开关前后次数相同，优化后 IR 的分支输入由 ZF 变为 X28。
+跟踪与计时分开运行，尚未确认相对 CMPBR 有稳定收益。
+
 [#38 的发码实验](https://github.com/wojiushixiaobai/LATS/issues/38)
 利用非负立即数把 V 简化为 `lhs & ~result` 的最高位，减 1 时用
 `lhs != 0` 计算 C。LoongArch64 上的 `SUBS X0, X0, #1; B.NE`
