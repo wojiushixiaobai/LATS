@@ -241,6 +241,14 @@ LATS_AARCH64_RESULT_BRANCH=1 LATS_AARCH64_LBT=1 \
 结果分支开关前后次数相同，优化后 IR 的分支输入由 ZF 变为 X28。
 跟踪与计时分开运行，尚未确认相对 CMPBR 有稳定收益。
 
+[负载复测](https://github.com/wojiushixiaobai/LATS/issues/44)
+将四个已启动的客体固定到同一宿主逻辑 CPU，轮流执行相同 ELF。
+在串口输出之间采集 vCPU 线程的 `schedstat` 和同核线程的
+`/proc/stat` 差值。窗口包含预热和串口开销，耗时以客体计时为准。
+同核线程空闲和全忙的窗口中，四种模式各自的中位耗时分别在
+3.66–3.76 和 5.36–5.51 微秒之间。调度等待比例无法反映全部干扰，
+复测需同时记录同核占用，保留每轮原始值。
+
 [#38 的发码实验](https://github.com/wojiushixiaobai/LATS/issues/38)
 利用非负立即数把 V 简化为 `lhs & ~result` 的最高位，减 1 时用
 `lhs != 0` 计算 C。LoongArch64 上的 `SUBS X0, X0, #1; B.NE`
