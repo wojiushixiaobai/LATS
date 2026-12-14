@@ -220,6 +220,19 @@ W 操作、CMP、其他条件、间隔指令、单步和跨 TB 均沿用原路�
 是否使用目的寄存器和零，另行核对软件 NZCV 和异常返回。
 直接分支没有消除 ZF 的计算，不能据此推断性能收益。
 
+使用支持 AArch64 的 GDB 单独检查断点和单步。脚本在 SUBS 和 B.NE
+之间停下，先改写目的寄存器，再单步执行溢出减法并改写 Z，检查两次分支落点。
+在仓库根目录运行以下命令。去掉两个环境变量即可对照默认路径。
+
+```sh
+clang --target=aarch64-none-elf -nostdlib -fuse-ld=lld -Wl,-Ttext=0x40080000 \
+    tests/latx/lata-a64.S -o build-aarch64/result.elf
+LATS_AARCH64_RESULT_BRANCH=1 LATS_AARCH64_LBT=1 \
+    gdb-multiarch -nx -batch build-aarch64/result.elf \
+    -ex 'target remote | build-aarch64/lats-aarch64 -M virt -cpu cortex-a57 -nodefaults -display none -S -gdb stdio -semihosting-config enable=on,target=native -kernel build-aarch64/result.elf' \
+    -x tests/latx/aarch64-result-branch.gdb
+```
+
 [Debian 客体实测](https://github.com/wojiushixiaobai/LATS/issues/40)
 在 C locale 下调用一次 `wcsftime`，将 2026-12-14 按
 `%^A %^B %^a %^b` 格式化为 `MONDAY DECEMBER MON DEC`。
