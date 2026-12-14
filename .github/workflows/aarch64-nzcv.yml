@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: AArch64 Linux NZCV
+on:
+  push:
+    branches: [aarch64]
+    paths:
+      - .github/workflows/aarch64-nzcv.yml
+      - tests/latx/lata-nzcv-a64.S
+      - tests/latx/test-aarch64-lata.py
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run the integer model on AArch64
+        run: |
+          uname -m
+          test "$(uname -m)" = aarch64
+          if ! command -v clang || ! command -v ld.lld; then
+            sudo apt-get update
+            sudo apt-get install -y clang lld
+          fi
+          python3 tests/latx/test-aarch64-lata.py --linux-elf "$RUNNER_TEMP/nzcv"
+          "$RUNNER_TEMP/nzcv" | tee "$RUNNER_TEMP/output"
+          grep -Fx 'NZCV OK' "$RUNNER_TEMP/output"
+        shell: bash

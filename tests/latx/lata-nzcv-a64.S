@@ -166,11 +166,28 @@ failed:
 	add	x1, x10, #offset
 	adr	x6, failure
 report:
+#ifdef __linux__
+	/* Linux write(1, message, length) and exit(status). */
+	mov	x2, #0
+1:
+	ldrb	w3, [x1, x2]
+	cbz	w3, 2f
+	add	x2, x2, #1
+	b	1b
+2:
+	mov	x0, #1
+	mov	x8, #64
+	svc	#0
+	ldr	x0, [x6, #8]
+	mov	x8, #93
+	svc	#0
+#else
 	mov	x0, #4
 	hlt	#0xf000
 	mov	x0, #0x18
 	mov	x1, x6
 	hlt	#0xf000
+#endif
 .balign 8
 success: .quad 0x20026, 0
 failure: .quad 0x20026, 1

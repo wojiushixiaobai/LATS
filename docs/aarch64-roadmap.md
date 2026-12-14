@@ -187,6 +187,18 @@ ANDI 发码以及移位回退。LATA、LBT 和结果分支开关的八种组合�
 NZCV 和 ADC。W 写回检查整个 X 寄存器。遇到首个差异时打印从 0 开始的
 输入编号和两个十六进制操作数。
 
+在 Linux ARM64 上可直接执行相同的整数向量。下面的命令依赖 Clang 和
+LLD，生成静态 ELF。交叉编译时只运行第一行，再在 ARM64 主机上执行文件。
+
+```sh
+python3 tests/latx/test-aarch64-lata.py --linux-elf ./nzcv
+./nzcv
+```
+
+[原生测试](../.github/workflows/aarch64-nzcv.yml) 检查宿主架构、
+退出状态和 `NZCV OK`。它和裸机测试共用指令主体及预期值，仅报告结果
+时改用 Linux 系统调用。原生测试不检查 LATS 发码和翻译块状态。
+
 [IR2 编码测试](../tests/latx/test-lata-encoding.c) 用 LLVM 19 独立生成的
 16 个指令字核对寄存器、条件和掩码字段，不执行这些宿主指令。
 [客体回归](../tests/latx/lata-nzcv-a64.S) 另用 MSR 写入每种 NZCV，

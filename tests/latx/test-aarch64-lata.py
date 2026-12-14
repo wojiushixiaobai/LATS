@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Compare AArch64 TB entry states with and without LATA integer lowering."""
 
+import hashlib
 import os
 import random
 import re
@@ -197,11 +198,13 @@ if not shutil.which("clang") or not shutil.which("ld.lld"):
     sys.exit(77)
 
 
-def build_guest(kernel, name):
+def build_guest(kernel, name, *, linux=False):
     source = Path(__file__).resolve().with_name(name)
+    target = (["--target=aarch64-linux-gnu", "-static"] if linux else
+              ["--target=aarch64-none-elf", "-Wl,-Ttext=0x40080000"])
     subprocess.run(
-        ["clang", "--target=aarch64-none-elf", "-nostdlib", "-fuse-ld=lld",
-         "-Wl,-Ttext=0x40080000", str(source), "-o", str(kernel)],
+        ["clang", *target, "-nostdlib", "-fuse-ld=lld",
+         str(source), "-o", str(kernel)],
         cwd=kernel.parent, check=True, timeout=10,
     )
 
@@ -302,6 +305,18 @@ def build_vectors(path):
 
 with tempfile.TemporaryDirectory() as directory:
     kernel = Path(directory) / "guest.elf"
+    conditions = kernel.with_name("conditions.bin")
+    vectors = kernel.with_name("nzcv.bin")
+    build_conditions(conditions)
+    count = build_vectors(vectors)
+    for table in (conditions, vectors):
+        digest = hashlib.sha256(table.read_bytes()).hexdigest()
+        print(f"{table.name} SHA256 {digest}")
+    if len(sys.argv) == 3 and sys.argv[1] == "--linux-elf":
+        build_guest(kernel, "lata-nzcv-a64.S", linux=True)
+        shutil.copy(kernel, sys.argv[2])
+        sys.exit(0)
+
     build_guest(kernel, "lata-a64.S")
     modes = list(product((False, True), repeat=3))
     state_modes = list(product((False, True), repeat=4))
@@ -323,8 +338,6 @@ with tempfile.TemporaryDirectory() as directory:
             run_guest(kernel, enabled, thread, lbt=lbt, cmpbr=cmpbr)
             print(f"{thread=} {enabled=} {lbt=} {cmpbr=} "
                   "64 patches verified")
-    build_conditions(kernel.with_name("conditions.bin"))
-    count = build_vectors(kernel.with_name("nzcv.bin"))
     build_guest(kernel, "lata-nzcv-a64.S")
     for enabled, lbt, result in product((False, True), repeat=3):
         run_guest(kernel, enabled, lbt=lbt, result=result, vectors=True)
