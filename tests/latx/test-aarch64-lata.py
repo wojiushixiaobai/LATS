@@ -75,6 +75,13 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                     "ge", "lt", "gt", "le"} if cmpbr and not step else set()
         if direct != expected:
             sys.exit(f"{cmpbr=} {step=} {direct=} {expected=}")
+        if cmpbr and not step and "0" not in widths:
+            # W branches must reuse both inputs of the flag subtraction.
+            shared = re.search(
+                r"^ sub_i32 NF,(tmp[0-9]+,tmp[0-9]+) .*"
+                r"(?:\n(?! exit_tb).*)*?\n brcond_i32 \1,lt,", trace, re.M)
+            if not shared:
+                sys.exit("W CMP branch did not reuse NZCV operands")
         for reg in ("x21", "sp"):
             direct = re.search(rf"^ brcond_i64 {reg},tmp[0-9]+,leu,",
                                trace, re.M)

@@ -180,7 +180,7 @@ LoongArch64 宿主可独立设置 `LATS_AARCH64_CMPBR=1`。同一 TB 内移位
 寄存器、扩展寄存器或立即数形式的 CMP 紧接 B.cond 时，EQ/NE、CS/CC、
 HI/LS、GE/LT、GT/LE 直接比较处理后的操作数。立即数支持 12 位原值和
 左移 12 位。立即数和扩展寄存器形式的 Rn 为 31 时表示 SP/WSP。
-W 使用 32 位比较，不修改原操作数。
+W 分支复用软件 NZCV 计算时截取的两个低 32 位操作数，不修改原值。
 CMP 仍提交 NZCV，两个分支出口沿用原路径。
 
 同一开关也适用于 CMP 紧接 CSEL、CSINC、CSINV、CSNEG 及其别名，

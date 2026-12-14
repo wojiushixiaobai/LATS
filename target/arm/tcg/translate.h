@@ -162,6 +162,7 @@ typedef struct DisasContext {
     int lata_count;
     int cmp_branch_insn;
     TCGv_i64 cmp_lhs, cmp_rhs;
+    TCGv_i32 cmp_lhs32, cmp_rhs32;
     bool cmp_sf;
 #endif
 } DisasContext;

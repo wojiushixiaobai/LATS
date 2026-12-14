@@ -866,15 +866,10 @@ static void gen_sub64_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
     tcg_gen_mov_i64(dest, result);
 }
 
-static void gen_sub32_CC(TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
+static void gen_sub32_CC(TCGv_i64 dest, TCGv_i32 t0_32, TCGv_i32 t1_32)
 {
-    /* 32 bit arithmetic */
-    TCGv_i32 t0_32 = tcg_temp_new_i32();
-    TCGv_i32 t1_32 = tcg_temp_new_i32();
     TCGv_i32 tmp;
 
-    tcg_gen_extrl_i64_i32(t0_32, t0);
-    tcg_gen_extrl_i64_i32(t1_32, t1);
     tcg_gen_sub_i32(cpu_NF, t0_32, t1_32);
     tcg_gen_mov_i32(cpu_ZF, cpu_NF);
     tcg_gen_setcond_i32(TCG_COND_GEU, cpu_CF, t0_32, t1_32);
@@ -890,7 +885,12 @@ static void gen_sub_CC(int sf, TCGv_i64 dest, TCGv_i64 t0, TCGv_i64 t1)
     if (sf) {
         gen_sub64_CC(dest, t0, t1);
     } else {
-        gen_sub32_CC(dest, t0, t1);
+        TCGv_i32 lhs = tcg_temp_new_i32();
+        TCGv_i32 rhs = tcg_temp_new_i32();
+
+        tcg_gen_extrl_i64_i32(lhs, t0);
+        tcg_gen_extrl_i64_i32(rhs, t1);
+        gen_sub32_CC(dest, lhs, rhs);
     }
 }
 
@@ -1513,13 +1513,7 @@ static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
         if (s->cmp_sf) {
             tcg_gen_brcond_i64(cmp, s->cmp_lhs, s->cmp_rhs, label);
         } else {
-            TCGv_i32 lhs = tcg_temp_new_i32();
-            TCGv_i32 rhs = tcg_temp_new_i32();
-
-            /* Never modify a global SP or constant operand in place. */
-            tcg_gen_extrl_i64_i32(lhs, s->cmp_lhs);
-            tcg_gen_extrl_i64_i32(rhs, s->cmp_rhs);
-            tcg_gen_brcond_i32(cmp, lhs, rhs, label);
+            tcg_gen_brcond_i32(cmp, s->cmp_lhs32, s->cmp_rhs32, label);
         }
         return;
     }
@@ -4033,6 +4027,13 @@ static void record_cmp(DisasContext *s, bool sf, TCGv_i64 lhs, TCGv_i64 rhs)
         s->cmp_lhs = lhs;
         s->cmp_rhs = rhs;
         s->cmp_sf = sf;
+        if (!sf) {
+            /* Share the low words with software NZCV and the branch. */
+            s->cmp_lhs32 = tcg_temp_new_i32();
+            s->cmp_rhs32 = tcg_temp_new_i32();
+            tcg_gen_extrl_i64_i32(s->cmp_lhs32, lhs);
+            tcg_gen_extrl_i64_i32(s->cmp_rhs32, rhs);
+        }
     }
 }
 
@@ -4076,6 +4077,11 @@ static void gen_add_sub_cc(DisasContext *s, bool sf, bool sub_op, int rd,
 #ifdef TCG_TARGET_HAS_lata_ir2
     if (sub_op && rd == 31) {
         record_cmp(s, sf, lhs, rhs);
+        if (!sf && lbt_nzcv_bits < 32 &&
+            s->cmp_branch_insn == s->base.num_insns + 1) {
+            gen_sub32_CC(result, s->cmp_lhs32, s->cmp_rhs32);
+            return;
+        }
     }
     if (lbt_nzcv_bits >= (sf ? 64 : 32)) {
         TCGv_i64 flags = tcg_temp_new_i64();
