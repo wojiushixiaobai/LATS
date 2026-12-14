@@ -5607,6 +5607,33 @@ static void handle_shift_reg(DisasContext *s,
     TCGv_i64 tcg_rn = read_cpu_reg(s, rn, sf);
 
     tcg_gen_andi_i64(tcg_shift, cpu_reg(s, rm), sf ? 63 : 31);
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (!sf && shift_type != A64_SHIFT_TYPE_ROR &&
+        lata_candidate(s) && rd != 31 && rn != 31 && rm != 31) {
+        static const TCGOpcode ops32[] = {
+            [A64_SHIFT_TYPE_LSL] = INDEX_op_lata_sllw,
+            [A64_SHIFT_TYPE_LSR] = INDEX_op_lata_srlw,
+            [A64_SHIFT_TYPE_ASR] = INDEX_op_lata_sraw,
+        };
+        switch (shift_type) {
+        case A64_SHIFT_TYPE_LSL:
+            tcg_gen_shl_i64(tcg_rd, tcg_rn, tcg_shift);
+            break;
+        case A64_SHIFT_TYPE_LSR:
+            tcg_gen_shr_i64(tcg_rd, tcg_rn, tcg_shift);
+            break;
+        case A64_SHIFT_TYPE_ASR:
+            tcg_gen_ext32s_i64(tcg_rd, tcg_rn);
+            tcg_gen_sar_i64(tcg_rd, tcg_rd, tcg_shift);
+            break;
+        default:
+            g_assert_not_reached();
+        }
+        lata_record(s, ops32[shift_type], 0);
+        tcg_gen_ext32u_i64(tcg_rd, tcg_rd);
+        return;
+    }
+#endif
     shift_reg(tcg_rd, tcg_rn, sf, shift_type, tcg_shift);
 #ifdef TCG_TARGET_HAS_lata_ir2
     if (sf && lata_candidate(s) && rd != 31 && rn != 31 && rm != 31) {

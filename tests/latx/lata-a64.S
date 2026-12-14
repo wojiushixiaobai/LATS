@@ -788,6 +788,29 @@ shift_reg_check:
 	mov	x27, #0x1800000000000000
 	cmp	x26, x27
 	b.ne	failed
+	b	shift_reg32_block
+
+/* 32-bit variable shifts in a single LATA block, including shift > 31. */
+.balign 64
+shift_reg32_block:
+	mov	w20, #0x80000001
+	mov	w21, #4
+	mov	w22, #36
+	lslv	w23, w20, w21
+	lsrv	w24, w20, w21
+	asrv	w25, w20, w22
+	b	shift_reg32_check
+
+shift_reg32_check:
+	mov	w27, #0x00000010
+	cmp	x23, x27
+	b.ne	failed
+	mov	w27, #0x08000000
+	cmp	x24, x27
+	b.ne	failed
+	mov	w27, #0xf8000000
+	cmp	x25, x27
+	b.ne	failed
 	b	checked
 
 .data
