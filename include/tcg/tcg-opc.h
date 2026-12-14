@@ -318,6 +318,14 @@ DEF(lata_or, 1, 2, 0, IMPL64)
 DEF(lata_xor, 1, 2, 0, IMPL64)
 DEF(lata_andc, 1, 2, 0, IMPL64)
 DEF(lata_orc, 1, 2, 0, IMPL64)
+DEF(lata_sllw, 1, 2, 0, IMPL64)
+DEF(lata_srlw, 1, 2, 0, IMPL64)
+DEF(lata_sraw, 1, 2, 0, IMPL64)
+DEF(lata_rotrw, 1, 2, 0, IMPL64)
+DEF(lata_slld, 1, 2, 0, IMPL64)
+DEF(lata_srld, 1, 2, 0, IMPL64)
+DEF(lata_srad, 1, 2, 0, IMPL64)
+DEF(lata_rotrd, 1, 2, 0, IMPL64)
 #endif
 
 #ifdef TCG_TARGET_INTERPRETER

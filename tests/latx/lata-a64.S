@@ -761,6 +761,33 @@ merge_sum:
 	b.eq	failed
 	mrs	x21, nzcv
 	cbnz	x21, failed
+	b	shift_reg_block
+
+/* 64-bit variable shifts in a single LATA block, including shift > 63. */
+.balign 64
+shift_reg_block:
+	mov	x20, #0x8000000000000001
+	mov	x21, #4
+	mov	x22, #68
+	lslv	x23, x20, x21
+	lsrv	x24, x20, x21
+	asrv	x25, x20, x22
+	rorv	x26, x20, x21
+	b	shift_reg_check
+
+shift_reg_check:
+	mov	x27, #0x0000000000000010
+	cmp	x23, x27
+	b.ne	failed
+	mov	x27, #0x0800000000000000
+	cmp	x24, x27
+	b.ne	failed
+	mov	x27, #0xf800000000000000
+	cmp	x25, x27
+	b.ne	failed
+	mov	x27, #0x1800000000000000
+	cmp	x26, x27
+	b.ne	failed
 	b	checked
 
 .data

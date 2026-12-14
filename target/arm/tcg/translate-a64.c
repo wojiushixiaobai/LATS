@@ -5608,6 +5608,17 @@ static void handle_shift_reg(DisasContext *s,
 
     tcg_gen_andi_i64(tcg_shift, cpu_reg(s, rm), sf ? 63 : 31);
     shift_reg(tcg_rd, tcg_rn, sf, shift_type, tcg_shift);
+#ifdef TCG_TARGET_HAS_lata_ir2
+    if (sf && lata_candidate(s) && rd != 31 && rn != 31 && rm != 31) {
+        static const TCGOpcode ops[] = {
+            [A64_SHIFT_TYPE_LSL] = INDEX_op_lata_slld,
+            [A64_SHIFT_TYPE_LSR] = INDEX_op_lata_srld,
+            [A64_SHIFT_TYPE_ASR] = INDEX_op_lata_srad,
+            [A64_SHIFT_TYPE_ROR] = INDEX_op_lata_rotrd,
+        };
+        lata_record(s, ops[shift_type], 0);
+    }
+#endif
 }
 
 /* CRC32[BHWX], CRC32C[BHWX] */
