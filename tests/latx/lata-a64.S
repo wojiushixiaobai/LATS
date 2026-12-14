@@ -900,6 +900,19 @@ w_hils_block:
 	csel	x24, x22, x23, eq
 	cmp	x24, x22
 	b.ne	failed
+	b	br_exit_block
+
+/* LATA integer block ending with BR. */
+.balign 64
+br_exit_block:
+	adr	x20, br_exit_target
+	mov	x21, #3
+	add	x21, x21, #4
+	br	x20
+
+br_exit_target:
+	cmp	x21, #7
+	b.ne	failed
 	b	checked
 
 .data

@@ -86,8 +86,11 @@ LoongArch64 上的 `lats-aarch64` 默认使用纯 TCG。进程启动前设置
 不依赖 LATA 的固定寄存器映射。两条路径可生成相同机器码。
 
 - **入口与回退**　只接受连续一条或多条 32 位或 64 位
-  `ADD/SUB`、`AND/ORR/EOR/BIC/ORN/ANDS/BICS` 后接 `B`、`B.cond`、
-  `CBZ/CBNZ`、`TBZ/TBNZ`、`BL`、`BLR` 或 `RET` 的 TB。
+  `ADD/SUB`、`AND/ORR/EOR/BIC/ORN/ANDS/BICS`、64/32 位可变移位
+  （`LSLV/LSRV/ASRV`，64 位 `RORV`）、32/64 位 `MUL`、64 位 `CLZ`、
+  64 位 `REV` 后接 `B`、`B.cond`、`CBZ/CBNZ`、`TBZ/TBNZ`、`BR`、
+  `BL`、`BLR` 或 `RET` 的 TB。
+  寄存器型逻辑指令允许 `Rn=XZR`（如 `MVN`），不含 `mov_i64` 快路。
   调用和返回沿用 ARM 前端的 PC、LR 与 BTYPE 处理，`BLR X30` 在
   写入返回地址前保存旧 X30 作为跳转目标。比较零和位测试沿用原有的寄存器
   宽度、位掩码和分支出口，不读取或改变 NZCV。

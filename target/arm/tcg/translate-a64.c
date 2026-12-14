@@ -1611,6 +1611,7 @@ static void set_btype_for_blr(DisasContext *s)
 
 static bool trans_BR(DisasContext *s, arg_r *a)
 {
+    lata_commit_block(s);
     gen_a64_set_pc(s, cpu_reg(s, a->rn));
     set_btype_for_br(s, a->rn);
     s->base.is_jmp = DISAS_JUMP;
