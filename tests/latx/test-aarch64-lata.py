@@ -90,6 +90,12 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                 sys.exit(f"{step=} {width=} unexpected carry ops: {matches}")
 
     # Match the IR of the executed TB at each fixed result_branch PC.
+    if not thread and setarmj and lbt and not step:
+        before, marker, _ = trace.partition(f" PC={0x40083048:016x} ")
+        block = before.rsplit("OP after optimization", 1)[-1]
+        has_arm_lbt = bool(hwcap & (1 << 11))
+        if not marker or (" lbt_setarmj " in block) != has_arm_lbt:
+            sys.exit(f"SETARMJ 0x40083048 {has_arm_lbt=} mismatch")
     if not thread and not setarmj:
         for start, branch, reg, cond in [
                 (0x00, 0x04, "x23", "ne"), (0x0c, 0x18, "x24", "eq"),
@@ -339,9 +345,6 @@ with tempfile.TemporaryDirectory() as directory:
                 if ref != got:
                     sys.exit(f"SETARMJ TB {index} differs:\nTCG:\n{ref}"
                              f"\nCandidate:\n{got}")
-            log_text = kernel.with_suffix(".log").read_text()
-            if " lbt_setarmj " not in log_text:
-                sys.exit("expected lbt_setarmj in LBT=1 SETARMJ=1 trace")
             print(f"step=False lbt=True setarmj=True "
                   f"{len(baseline)} TBs matched")
     build_guest(kernel, "lata-smp-a64.S")
