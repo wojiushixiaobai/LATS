@@ -1510,6 +1510,29 @@ static TCGCond recorded_cmp_cond(DisasContext *s, unsigned cond)
 }
 #endif
 
+#ifdef TCG_TARGET_HAS_lata_ir2
+static TCGCond gen_lbt_setarmj_cond(DisasContext *s, unsigned int cond,
+                                    TCGv_i64 flag)
+{
+    unsigned int condh = cond;
+    TCGCond br = TCG_COND_NE;
+
+    if (s->lbt_flags_sub) {
+        if (cond == 2 || cond == 3) {
+            condh = cond ^ 1;
+        } else if (cond == 8) {
+            condh = 9;
+            br = TCG_COND_EQ;
+        } else if (cond == 9) {
+            condh = 9;
+            br = TCG_COND_NE;
+        }
+    }
+    tcg_gen_op3i_i64(INDEX_op_lbt_setarmj, flag, tcg_constant_i64(0), condh);
+    return br;
+}
+#endif
+
 static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
 {
 #ifdef TCG_TARGET_HAS_lata_ir2
@@ -1518,19 +1541,8 @@ static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
     if (setarmj_enabled && s->lbt_flags_insn == s->base.num_insns &&
         !s->lbt_flags_sf && cond < 14) {
         TCGv_i64 flag = tcg_temp_new_i64();
-        unsigned int condh = cond;
-        TCGCond br = TCG_COND_NE;
+        TCGCond br = gen_lbt_setarmj_cond(s, cond, flag);
 
-        if (s->lbt_flags_sub) {
-            if (cond == 2 || cond == 3) {
-                condh = cond ^ 1;
-            } else if (cond == 8 || cond == 9) {
-                condh = cond ^ 1;
-                br = TCG_COND_EQ;
-            }
-        }
-        tcg_gen_op3i_i64(INDEX_op_lbt_setarmj, flag,
-                         tcg_constant_i64(0), condh);
         tcg_gen_brcondi_i64(br, flag, 0, label);
         return;
     }
@@ -5182,19 +5194,8 @@ static void disas_cc(DisasContext *s, uint32_t insn)
         !s->lbt_flags_sf && cond < 14) {
         TCGv_i64 flag = tcg_temp_new_i64();
         TCGv_i64 pred = tcg_temp_new_i64();
-        unsigned int condh = cond;
-        TCGCond br = TCG_COND_NE;
+        TCGCond br = gen_lbt_setarmj_cond(s, cond, flag);
 
-        if (s->lbt_flags_sub) {
-            if (cond == 2 || cond == 3) {
-                condh = cond ^ 1;
-            } else if (cond == 8 || cond == 9) {
-                condh = cond ^ 1;
-                br = TCG_COND_EQ;
-            }
-        }
-        tcg_gen_op3i_i64(INDEX_op_lbt_setarmj, flag,
-                         tcg_constant_i64(0), condh);
         tcg_gen_setcondi_i64(tcg_invert_cond(br), pred, flag, 0);
         tcg_gen_extrl_i64_i32(tcg_t0, pred);
     } else {
@@ -5308,20 +5309,8 @@ static void disas_cond_select(DisasContext *s, uint32_t insn)
     if (setarmj_enabled && s->lbt_flags_insn == s->base.num_insns &&
         !s->lbt_flags_sf && cond < 14) {
         TCGv_i64 flag = tcg_temp_new_i64();
-        unsigned int condh = cond;
-        TCGCond br = TCG_COND_NE;
 
-        if (s->lbt_flags_sub) {
-            if (cond == 2 || cond == 3) {
-                condh = cond ^ 1;
-            } else if (cond == 8 || cond == 9) {
-                condh = cond ^ 1;
-                br = TCG_COND_EQ;
-            }
-        }
-        tcg_gen_op3i_i64(INDEX_op_lbt_setarmj, flag,
-                         tcg_constant_i64(0), condh);
-        c.cond = br;
+        c.cond = gen_lbt_setarmj_cond(s, cond, flag);
         c.value = flag;
         rhs = tcg_constant_i64(0);
     } else {

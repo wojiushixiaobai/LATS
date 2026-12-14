@@ -873,6 +873,33 @@ xzr_logic_check:
 	mov	x27, #~0x55
 	cmp	x21, x27
 	b.ne	failed
+	b	w_hils_block
+
+/* W subtraction HI/LS and W CMP -> X CSEL with differing upper 32 bits. */
+.balign 64
+w_hils_block:
+	mov	w20, #2
+	mov	w21, #1
+	cmp	w20, w21
+	b.hi	1f
+	b	failed
+1:
+	cmp	w20, w21
+	b.ls	failed
+	cmp	w21, w20
+	b.hi	failed
+	cmp	w21, w20
+	b.ls	2f
+	b	failed
+2:
+	mov	x22, #1
+	lsl	x22, x22, #32
+	add	x22, x22, #5
+	mov	x23, #5
+	cmp	w22, w23
+	csel	x24, x22, x23, eq
+	cmp	x24, x22
+	b.ne	failed
 	b	checked
 
 .data
