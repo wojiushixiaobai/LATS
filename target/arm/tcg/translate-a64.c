@@ -5289,6 +5289,11 @@ static void handle_clz(DisasContext *s, unsigned int sf,
 
     if (sf) {
         tcg_gen_clzi_i64(tcg_rd, tcg_rn, 64);
+#ifdef TCG_TARGET_HAS_lata_ir2
+        if (lata_candidate(s) && rd != 31 && rn != 31) {
+            lata_record(s, INDEX_op_lata_clzd, 0);
+        }
+#endif
     } else {
         TCGv_i32 tcg_tmp32 = tcg_temp_new_i32();
         tcg_gen_extrl_i64_i32(tcg_tmp32, tcg_rn);

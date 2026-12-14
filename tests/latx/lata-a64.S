@@ -830,6 +830,22 @@ mul_check:
 	lsl	x27, x20, #20
 	cmp	x23, x27
 	b.ne	failed
+	b	clz_block
+
+/* 64-bit CLZ in a single LATA block. */
+.balign 64
+clz_block:
+	mov	x20, #0x800
+	mov	x21, #0
+	clz	x22, x20
+	clz	x23, x21
+	b	clz_check
+
+clz_check:
+	cmp	x22, #52
+	b.ne	failed
+	cmp	x23, #64
+	b.ne	failed
 	b	checked
 
 .data
