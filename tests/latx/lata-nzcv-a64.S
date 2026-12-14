@@ -16,6 +16,9 @@ next:
 	.else
 	\op	\dst, \lhs, \rhs, \shift #\amount
 	.endif
+	verify
+	.endm
+	.macro	verify
 	mrs	x3, nzcv
 	adc	x7, xzr, xzr
 	ldp	x4, x5, [x9], #16
@@ -28,7 +31,17 @@ next:
 	orr	x4, x4, x5
 	cbnz	x4, failed
 	.endm
-	.macro	width dst, lhs, rhs, last
+	.macro	logic insn:vararg
+	/* Seed C and V, and start a new TB for LATA lowering. */
+	mov	x2, #-1
+	msr	nzcv, x6
+	b	1f
+1:
+	\insn
+	b.vs	failed
+	verify
+	.endm
+	.macro	width dst, lhs, rhs, last, zr
 	.irp	op, adds, subs
 	check	\op, \dst, \lhs, \rhs, lsl, 0
 	check	\op, \dst, \lhs, \rhs, lsl, \last
@@ -52,9 +65,18 @@ next:
 	msr	nzcv, x6
 	check	\op, \dst, \lhs, \rhs
 	.endr
+	mov	x6, #0x30000000
+	logic	ands \dst, \lhs, \rhs
+	logic	bics \dst, \lhs, \rhs
+	logic	ands \dst, \lhs, #0xff
+	logic	ands \dst, \lhs, #0x3c0
+	logic	tst \lhs, \rhs
+	logic	bics \zr, \lhs, \rhs
+	logic	ands \dst, \lhs, \rhs, ror #\last
+	logic	bics \dst, \lhs, \rhs, asr #\last
 	.endm
-	width	w2, w0, w1, 31
-	width	x2, x0, x1, 63
+	width	w2, w0, w1, 31, wzr
+	width	x2, x0, x1, 63, xzr
 	add	x10, x10, #(offset + 48)
 	eor	x4, x10, x11
 	cbnz	x4, next
