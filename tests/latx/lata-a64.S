@@ -860,6 +860,19 @@ rev_check:
 	lsl	x27, x27, #48
 	cmp	x21, x27
 	b.ne	failed
+	b	xzr_logic_block
+
+/* XZR source in LATA logical block (MVN). */
+.balign 64
+xzr_logic_block:
+	mov	x20, #0x55
+	mvn	x21, x20
+	b	xzr_logic_check
+
+xzr_logic_check:
+	mov	x27, #~0x55
+	cmp	x21, x27
+	b.ne	failed
 	b	checked
 
 .data

@@ -4712,7 +4712,8 @@ static void disas_logic_reg(DisasContext *s, uint32_t insn)
 
 #ifdef TCG_TARGET_HAS_lata_ir2
     if (lata_candidate(s) && !shift_amount &&
-        (opc == 3 || rd != 31) && rn != 31 && rm != 31) {
+        (opc == 3 || rd != 31) &&
+        (rn != 31 || tcg_last_op()->opc != INDEX_op_mov_i64) && rm != 31) {
         static const TCGOpcode logic[] = {
             [0] = INDEX_op_lata_and,
             [1] = INDEX_op_lata_or,
