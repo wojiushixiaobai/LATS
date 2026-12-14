@@ -5275,10 +5275,31 @@ static void disas_cond_select(DisasContext *s, uint32_t insn)
 
     tcg_rd = cpu_reg(s, rd);
 
-    rhs = direct_cmp_operands(s, &c, cond);
-    if (!rhs) {
-        a64_test_cc(&c, cond);
+    if (setarmj_enabled && s->lbt_flags_insn == s->base.num_insns &&
+        !s->lbt_flags_sf && cond < 14) {
+        TCGv_i64 flag = tcg_temp_new_i64();
+        unsigned int condh = cond;
+        TCGCond br = TCG_COND_NE;
+
+        if (s->lbt_flags_sub) {
+            if (cond == 2 || cond == 3) {
+                condh = cond ^ 1;
+            } else if (cond == 8 || cond == 9) {
+                condh = cond ^ 1;
+                br = TCG_COND_EQ;
+            }
+        }
+        tcg_gen_op3i_i64(INDEX_op_lbt_setarmj, flag,
+                         tcg_constant_i64(0), condh);
+        c.cond = br;
+        c.value = flag;
         rhs = tcg_constant_i64(0);
+    } else {
+        rhs = direct_cmp_operands(s, &c, cond);
+        if (!rhs) {
+            a64_test_cc(&c, cond);
+            rhs = tcg_constant_i64(0);
+        }
     }
 
     if (rn == 31 && rm == 31 && (else_inc ^ else_inv)) {
