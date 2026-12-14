@@ -97,10 +97,19 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         if not marker or (" lbt_setarmj " in block) != has_arm_lbt:
             sys.exit(f"SETARMJ 0x40083048 {has_arm_lbt=} mismatch")
         # W subtraction HI/LS TBs must fall back and not emit lbt_setarmj.
-        for tb in trace.split("OP after optimization")[1:]:
-            if " lbt_sub " in tb and " lbt_setarmj " in tb:
-                if " brcond_i32 " in tb or " brcond_i64 " in tb:
-                    continue
+        syms = subprocess.check_output(["nm", str(kernel)], text=True)
+        hils_pc = next(int(line.split()[0], 16)
+                       for line in syms.splitlines()
+                       if line.endswith(" w_hils_block"))
+        for off in (0x00, 0x14, 0x1c, 0x24):
+            before, marker, _ = trace.partition(f" PC={hils_pc + off:016x} ")
+            block = before.rsplit("OP after optimization", 1)[-1]
+            if not marker:
+                sys.exit(f"missing w_hils_block TB at {hils_pc + off:#x}")
+            if has_arm_lbt and " lbt_sub " not in block:
+                sys.exit(f"expected lbt_sub at {hils_pc + off:#x}")
+            if " lbt_setarmj " in block:
+                sys.exit(f"unexpected lbt_setarmj at {hils_pc + off:#x}")
     if not thread and not setarmj:
         for start, branch, reg, cond in [
                 (0x00, 0x04, "x23", "ne"), (0x0c, 0x18, "x24", "eq"),
