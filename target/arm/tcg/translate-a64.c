@@ -1535,10 +1535,17 @@ static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
         return;
     }
 
-    if (cond < 2 && s->result_branch_insn == s->base.num_insns) {
-        tcg_gen_brcondi_i64(cond ? TCG_COND_NE : TCG_COND_EQ,
-                            s->branch_result, 0, label);
-        return;
+    if (s->result_branch_insn == s->base.num_insns) {
+        if (cond < 2) {
+            tcg_gen_brcondi_i64(cond ? TCG_COND_NE : TCG_COND_EQ,
+                                s->branch_result, 0, label);
+            return;
+        }
+        if (cond == 4 || cond == 5) {
+            tcg_gen_brcondi_i64(cond == 4 ? TCG_COND_LT : TCG_COND_GE,
+                                s->branch_result, 0, label);
+            return;
+        }
     }
 
     if (cmp != TCG_COND_NEVER) {
