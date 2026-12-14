@@ -913,6 +913,19 @@ br_exit_block:
 br_exit_target:
 	cmp	x21, #7
 	b.ne	failed
+	adr	x20, br_exit_hit_target
+	mov	x21, #3
+	b	br_exit_hit
+
+/* Pure LATA integer block ending with BR. */
+.balign 64
+br_exit_hit:
+	add	x21, x21, #0x123
+	br	x20
+
+br_exit_hit_target:
+	cmp	x21, #0x126
+	b.ne	failed
 	b	checked
 
 .data

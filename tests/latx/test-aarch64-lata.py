@@ -172,7 +172,7 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
                 "lr,x29,$0x4", "x11,x5,$0x1", "x11,x5,$0x2",
                 "x18,x17,$0x17", "x9,x6,$0x1", "x9,x9,$0xffffffffffffffff",
                 "x10,x8,$0x1", "x11,x7,$0x1", "x14,x13,$0x4", "x15,lr,$0x4",
-                "x17,lr,$0x5", "x18,x17,$0x6"] if enabled else []
+                "x17,lr,$0x5", "x18,x17,$0x6", "x21,x21,$0x123"] if enabled else []
     fallback = ("x21,x2,$0x7", "x22,x21,$0x8", "x24,x23,$0x9",
                 "x25,x2,$0xa", "x26,x25,$0xb",
                 "x15,x2,$0x800", "x3,x2,$0x3",
