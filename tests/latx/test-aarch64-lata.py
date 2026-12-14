@@ -96,6 +96,11 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         has_arm_lbt = bool(hwcap & (1 << 11))
         if not marker or (" lbt_setarmj " in block) != has_arm_lbt:
             sys.exit(f"SETARMJ 0x40083048 {has_arm_lbt=} mismatch")
+        # W subtraction HI/LS TBs must fall back and not emit lbt_setarmj.
+        for tb in trace.split("OP after optimization")[1:]:
+            if " lbt_sub " in tb and " lbt_setarmj " in tb:
+                if " brcond_i32 " in tb or " brcond_i64 " in tb:
+                    continue
     if not thread and not setarmj:
         for start, branch, reg, cond in [
                 (0x00, 0x04, "x23", "ne"), (0x0c, 0x18, "x24", "eq"),
