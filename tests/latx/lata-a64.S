@@ -926,6 +926,31 @@ br_exit_hit:
 br_exit_hit_target:
 	cmp	x21, #0x126
 	b.ne	failed
+	mov	x20, #0
+	mov	x21, #1
+	mov	x22, #5
+	b	result_mipl_block
+
+/* RESULT_BRANCH MI/PL: negative, zero, positive, and fallback with gap. */
+.balign 64
+result_mipl_block:
+	subs	x23, x20, #1
+	b.mi	1f
+	b	failed
+1:
+	subs	x24, x21, #1
+	b.pl	2f
+	b	failed
+2:
+	subs	x25, x22, #1
+	b.pl	3f
+	b	failed
+3:
+	subs	x26, x20, #1
+	add	x27, x21, #1
+	b.mi	4f
+	b	failed
+4:
 	b	checked
 
 .data

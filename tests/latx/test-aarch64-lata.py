@@ -125,6 +125,25 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
             source = f"i64 {reg}" if result and reg and not step else "i32 ZF"
             if not marker or f" brcond_{source},$0x0,{cond}," not in block:
                 sys.exit(f"{pc=:#x} {step=} {result=} expected {source}")
+        mipl_pc = next(int(line.split()[0], 16)
+                       for line in subprocess.check_output(
+                           ["nm", str(kernel)], text=True).splitlines()
+                       if line.endswith(" result_mipl_block"))
+        for off, br_off, reg, cond in [
+                (0x00, 0x04, "x23", "lt"),
+                (0x0c, 0x10, "x24", "ge"),
+                (0x18, 0x1c, "x25", "ge"),
+                (0x24, 0x2c, None, "lt")]:
+            pc = mipl_pc + (br_off if step else off)
+            before, marker, _ = trace.partition(f" PC={pc:016x} ")
+            block = before.rsplit("OP after optimization", 1)[-1]
+            if result and reg and not step:
+                expect = f" brcond_i64 {reg},$0x0,{cond},"
+            else:
+                expect = " brcond_i32 NF,$0x0," + (
+                    "lt," if cond == "lt" else "ge,")
+            if not marker or expect not in block:
+                sys.exit(f"MI/PL {pc=:#x} {step=} {result=} expected {expect}")
 
     # Check direct comparisons and their single-instruction TB fallback.
     if not thread:
