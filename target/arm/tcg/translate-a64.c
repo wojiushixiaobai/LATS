@@ -5170,18 +5170,40 @@ static void disas_cc(DisasContext *s, uint32_t insn)
 
     /* Set T0 = !COND.  */
     tcg_t0 = tcg_temp_new_i32();
-    rhs = direct_cmp_operands(s, &cmp, cond);
-    if (rhs) {
+    if (setarmj_enabled && s->lbt_flags_insn == s->base.num_insns &&
+        !s->lbt_flags_sf && cond < 14) {
+        TCGv_i64 flag = tcg_temp_new_i64();
         TCGv_i64 pred = tcg_temp_new_i64();
+        unsigned int condh = cond;
+        TCGCond br = TCG_COND_NE;
 
-        tcg_gen_setcond_i64(tcg_invert_cond(cmp.cond), pred, cmp.value, rhs);
+        if (s->lbt_flags_sub) {
+            if (cond == 2 || cond == 3) {
+                condh = cond ^ 1;
+            } else if (cond == 8 || cond == 9) {
+                condh = cond ^ 1;
+                br = TCG_COND_EQ;
+            }
+        }
+        tcg_gen_op3i_i64(INDEX_op_lbt_setarmj, flag,
+                         tcg_constant_i64(0), condh);
+        tcg_gen_setcondi_i64(tcg_invert_cond(br), pred, flag, 0);
         tcg_gen_extrl_i64_i32(tcg_t0, pred);
     } else {
-        DisasCompare c;
+        rhs = direct_cmp_operands(s, &cmp, cond);
+        if (rhs) {
+            TCGv_i64 pred = tcg_temp_new_i64();
 
-        arm_test_cc(&c, cond);
-        tcg_gen_setcondi_i32(tcg_invert_cond(c.cond), tcg_t0, c.value, 0);
+            tcg_gen_setcond_i64(tcg_invert_cond(cmp.cond), pred, cmp.value, rhs);
+            tcg_gen_extrl_i64_i32(tcg_t0, pred);
+        } else {
+            DisasCompare c;
+
+            arm_test_cc(&c, cond);
+            tcg_gen_setcondi_i32(tcg_invert_cond(c.cond), tcg_t0, c.value, 0);
+        }
     }
+    s->lbt_flags_insn = 0;
 
     /* Load the arguments for the new comparison.  */
     if (is_imm) {
