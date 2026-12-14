@@ -167,8 +167,9 @@ TCG 操作内连续发出 ARMMTFLAG、ARMADC.W 或 X86ADC.D、ARMMFFLAG。
 沿用原 TCG。
 
 运行 `meson test -C build-aarch64 test-aarch64-lata --print-errorlogs`
-普通 TB 和单指令 TB 均覆盖三个开关的八种组合，逐块与纯 TCG 对照，
-包括同步异常返回。双核单线程和多线程模式每种组合各验证 64 次改码。
+普通 TB 和单指令 TB 均覆盖四个开关的 16 种组合，逐块与纯 TCG 对照，
+包括同步异常返回。双核改码保持 LATA、LBT 和 CMPBR 的八种组合，
+单线程和多线程模式下每种组合各验证 64 次改码。
 性能需按负载单独测量。
 
 [算术检查程序](../tests/latx/lata-nzcv-a64.S) 逐项核对 Python 整数模型
@@ -207,6 +208,17 @@ CMP 与上述条件指令之间允许连续的 ADD/SUB 立即数指令（不置�
 若中间指令写入该寄存器（包括 W/X 别名及 WSP/SP），则回退到 NZCV。
 其他间隔指令、MI/PL、VS/VC、AL/NV、调试单步及跨 TB 保持原行为。
 默认关闭，可与 LBT 标志计算和 LATA 整数块选择组合使用。
+
+## 实验性结果分支
+
+LoongArch64 宿主可单独设置 `LATS_AARCH64_RESULT_BRANCH=1`。
+仅当同一个 TB 中带写回的 X 宽 SUBS 立即数指令紧接 B.EQ 或 B.NE 时，
+分支直接测试写回的 64 位结果。仍生成完整软件 NZCV，保留原有两个出口。
+W 操作、CMP、其他条件、间隔指令、单步和跨 TB 均沿用原路径。
+该实验不依赖 LBT，不跨指令保留宿主标志，不改变 CMPBR 条件选择。
+默认关闭。检查 `-d op_opt,cpu,nochain` 中对应 TB 的 `brcond_i64`
+是否使用目的寄存器和零，另行核对软件 NZCV 和异常返回。
+直接分支没有消除 ZF 的计算，不能据此推断性能收益。
 
 ## 提交与回归
 

@@ -636,7 +636,11 @@ indirect_return:
 	nop
 	add	x20, x19, #8
 	bl	fallback_target
-	b	checked
+	mov	x23, #0x100000000
+	add	x23, x23, #1
+	mov	x25, #1
+	mov	x6, #-1
+	b	result_branch
 direct_target:
 	add	x15, x30, #4
 	ret
@@ -645,6 +649,39 @@ indirect_target:
 	ret
 fallback_target:
 	ret
+
+/* Keep the two result branches at known guest PCs for IR checks. */
+.balign 4096
+result_branch:
+	subs	x23, x23, #1
+	b.ne	1f
+	b	failed
+1:
+	mrs	x20, nzcv
+	adc	x21, xzr, xzr
+	subs	x24, x25, #1
+	b.eq	2f
+	b	failed
+2:
+	mrs	x22, nzcv
+	adc	x26, xzr, xzr
+	/* The exception must preserve Z and the exact faulting PC. */
+result_fault:
+	ldr	x14, [x6]
+	b.ne	failed
+	adr	x15, result_fault
+	cmp	x8, x15
+	b.ne	failed
+	/* A write between SUBS and the branch invalidates the result. */
+	subs	x27, x25, #1
+	add	x27, x27, #1
+	b.ne	failed
+	subs	w28, w25, #1
+	b.ne	failed
+	subs	x23, x23, #1
+	b.eq	failed
+	mrs	x19, nzcv
+	b	checked
 
 .data
 data:	.quad 0

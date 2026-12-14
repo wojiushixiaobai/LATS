@@ -14,12 +14,13 @@ from pathlib import Path
 
 
 def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
-              cmpbr=False, vectors=False):
+              cmpbr=False, result=False, vectors=False):
     log = kernel.with_suffix(".log")
     env = os.environ.copy()
     env.pop("LATS_AARCH64_LATA", None)
     env.pop("LATS_AARCH64_LBT", None)
     env["LATS_AARCH64_CMPBR"] = "1" if cmpbr else "0"
+    env["LATS_AARCH64_RESULT_BRANCH"] = "1" if result else "0"
     if lbt:
         env["LATS_AARCH64_LBT"] = "1"
     if enabled:
@@ -77,6 +78,19 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         for width in widths:
             if matches.count(("adc", width)) != counts[width]:
                 sys.exit(f"{step=} {width=} unexpected carry ops: {matches}")
+
+    # Match the IR of the executed TB at each fixed result_branch PC.
+    if not thread:
+        for start, branch, reg, cond in [
+                (0x00, 0x04, "x23", "ne"), (0x0c, 0x18, "x24", "eq"),
+                (0x3c, 0x44, None, "ne"), (0x48, 0x4c, None, "ne"),
+                (0x50, 0x54, "x23", "eq")]:
+            pc = 0x40083000 + (branch if step else start)
+            before, marker, _ = trace.partition(f" PC={pc:016x} ")
+            block = before.rsplit("OP after optimization", 1)[-1]
+            source = f"i64 {reg}" if result and reg and not step else "i32 ZF"
+            if not marker or f" brcond_{source},$0x0,{cond}," not in block:
+                sys.exit(f"{pc=:#x} {step=} {result=} expected {source}")
 
     # Check direct comparisons and their single-instruction TB fallback.
     if not thread:
@@ -255,18 +269,19 @@ with tempfile.TemporaryDirectory() as directory:
     kernel = Path(directory) / "guest.elf"
     build_guest(kernel, "lata-a64.S")
     modes = list(product((False, True), repeat=3))
+    state_modes = list(product((False, True), repeat=4))
     for step in (False, True):
         baseline = run_guest(kernel, False, step=step)
-        for enabled, lbt, cmpbr in modes[1:]:
+        for enabled, lbt, cmpbr, result in state_modes[1:]:
             candidate = run_guest(kernel, enabled, lbt=lbt, step=step,
-                                  cmpbr=cmpbr)
+                                  cmpbr=cmpbr, result=result)
             pairs = zip_longest(baseline, candidate)
             for index, (ref, got) in enumerate(pairs):
                 if ref != got:
                     sys.exit(f"TB {index} differs:\nTCG:\n{ref}"
                              f"\nCandidate:\n{got}")
             print(f"{step=} {enabled=} {lbt=} {cmpbr=} "
-                  f"{len(baseline)} TBs matched")
+                  f"{result=} {len(baseline)} TBs matched")
     build_guest(kernel, "lata-smp-a64.S")
     for thread in ("single", "multi"):
         for enabled, lbt, cmpbr in modes:

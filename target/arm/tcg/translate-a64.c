@@ -39,6 +39,7 @@ typedef struct LataOp {
 
 static bool lata_enabled;
 static bool cmp_branch_enabled;
+static bool result_branch_enabled;
 #endif
 
 /* Load/store exclusive handling */
@@ -105,6 +106,8 @@ void a64_translate_init(void)
 
 #ifdef TCG_TARGET_HAS_lata_ir2
     cmp_branch_enabled = g_strcmp0(g_getenv("LATS_AARCH64_CMPBR"), "1") == 0;
+    result_branch_enabled =
+        g_strcmp0(g_getenv("LATS_AARCH64_RESULT_BRANCH"), "1") == 0;
     lata_enabled = g_strcmp0(g_getenv("LATS_AARCH64_LATA"), "1") == 0;
 #endif
     cpu_pc = tcg_global_mem_new_i64(cpu_env,
@@ -1509,6 +1512,12 @@ static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
 {
 #ifdef TCG_TARGET_HAS_lata_ir2
     TCGCond cmp = recorded_cmp_cond(s, cond);
+
+    if (cond < 2 && s->result_branch_insn == s->base.num_insns) {
+        tcg_gen_brcondi_i64(cond ? TCG_COND_NE : TCG_COND_EQ,
+                            s->branch_result, 0, label);
+        return;
+    }
 
     if (cmp != TCG_COND_NEVER) {
         if (s->cmp_sf) {
@@ -4123,6 +4132,13 @@ static bool gen_rri(DisasContext *s, arg_rri_sf *a, bool sub_op, bool setflags)
         tcg_gen_add_i64(tcg_rd, tcg_rn, tcg_imm);
     }
 #ifdef TCG_TARGET_HAS_lata_ir2
+    /* Only the very next branch can read Rd without another write. */
+    if (result_branch_enabled && setflags && sub_op && a->sf &&
+        a->rd != 31 && !s->ss_active && !s->base.singlestep_enabled &&
+        !s->btype) {
+        s->result_branch_insn = s->base.num_insns + 1;
+        s->branch_result = tcg_rd;
+    }
     /* Register compares use snapshots, but immediate CMP can alias Rd. */
     if (!setflags && s->cmp_branch_insn == s->base.num_insns &&
         tcg_rd != s->cmp_lhs && tcg_rd != s->cmp_rhs) {
@@ -14162,6 +14178,7 @@ static void aarch64_tr_init_disas_context(DisasContextBase *dcbase,
 #ifdef TCG_TARGET_HAS_lata_ir2
     dc->lata_ops = NULL;
     dc->lata_count = 0;
+    dc->result_branch_insn = 0;
     dc->carry_next_insn = 0;
     dc->cmp_branch_insn = 0;
 #endif
