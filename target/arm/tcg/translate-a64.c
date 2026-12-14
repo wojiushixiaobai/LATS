@@ -1511,25 +1511,29 @@ static TCGCond recorded_cmp_cond(DisasContext *s, unsigned cond)
 #endif
 
 #ifdef TCG_TARGET_HAS_lata_ir2
+static bool lbt_setarmj_eligible(DisasContext *s, unsigned int cond)
+{
+    if (!setarmj_enabled || s->lbt_flags_insn != s->base.num_insns ||
+        s->lbt_flags_sf || cond >= 14) {
+        return false;
+    }
+    /* ARMSUB.W sets CF=borrow; skip HI/LS and fall back to CMPBR or NZCV. */
+    if (s->lbt_flags_sub && (cond == 8 || cond == 9)) {
+        return false;
+    }
+    return true;
+}
+
 static TCGCond gen_lbt_setarmj_cond(DisasContext *s, unsigned int cond,
                                     TCGv_i64 flag)
 {
     unsigned int condh = cond;
-    TCGCond br = TCG_COND_NE;
 
-    if (s->lbt_flags_sub) {
-        if (cond == 2 || cond == 3) {
-            condh = cond ^ 1;
-        } else if (cond == 8) {
-            condh = 9;
-            br = TCG_COND_EQ;
-        } else if (cond == 9) {
-            condh = 9;
-            br = TCG_COND_NE;
-        }
+    if (s->lbt_flags_sub && (cond == 2 || cond == 3)) {
+        condh = cond ^ 1;
     }
     tcg_gen_op3i_i64(INDEX_op_lbt_setarmj, flag, tcg_constant_i64(0), condh);
-    return br;
+    return TCG_COND_NE;
 }
 #endif
 
@@ -1538,8 +1542,7 @@ static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
 #ifdef TCG_TARGET_HAS_lata_ir2
     TCGCond cmp = recorded_cmp_cond(s, cond);
 
-    if (setarmj_enabled && s->lbt_flags_insn == s->base.num_insns &&
-        !s->lbt_flags_sf && cond < 14) {
+    if (lbt_setarmj_eligible(s, cond)) {
         TCGv_i64 flag = tcg_temp_new_i64();
         TCGCond br = gen_lbt_setarmj_cond(s, cond, flag);
 
@@ -5190,8 +5193,7 @@ static void disas_cc(DisasContext *s, uint32_t insn)
 
     /* Set T0 = !COND.  */
     tcg_t0 = tcg_temp_new_i32();
-    if (setarmj_enabled && s->lbt_flags_insn == s->base.num_insns &&
-        !s->lbt_flags_sf && cond < 14) {
+    if (lbt_setarmj_eligible(s, cond)) {
         TCGv_i64 flag = tcg_temp_new_i64();
         TCGv_i64 pred = tcg_temp_new_i64();
         TCGCond br = gen_lbt_setarmj_cond(s, cond, flag);
@@ -5306,8 +5308,7 @@ static void disas_cond_select(DisasContext *s, uint32_t insn)
 
     tcg_rd = cpu_reg(s, rd);
 
-    if (setarmj_enabled && s->lbt_flags_insn == s->base.num_insns &&
-        !s->lbt_flags_sf && cond < 14) {
+    if (lbt_setarmj_eligible(s, cond)) {
         TCGv_i64 flag = tcg_temp_new_i64();
 
         c.cond = gen_lbt_setarmj_cond(s, cond, flag);
