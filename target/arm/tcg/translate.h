@@ -161,6 +161,9 @@ typedef struct DisasContext {
     struct LataOp *lata_ops;
     int lata_count;
     int result_branch_insn;
+    int lbt_flags_insn;
+    bool lbt_flags_sub;
+    bool lbt_flags_sf;
     TCGv_i64 branch_result;
     int carry_next_insn;
     int cmp_branch_insn;

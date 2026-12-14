@@ -40,6 +40,7 @@ typedef struct LataOp {
 static bool lata_enabled;
 static bool cmp_branch_enabled;
 static bool result_branch_enabled;
+static bool setarmj_enabled;
 #endif
 
 /* Load/store exclusive handling */
@@ -108,6 +109,7 @@ void a64_translate_init(void)
     cmp_branch_enabled = g_strcmp0(g_getenv("LATS_AARCH64_CMPBR"), "1") == 0;
     result_branch_enabled =
         g_strcmp0(g_getenv("LATS_AARCH64_RESULT_BRANCH"), "1") == 0;
+    setarmj_enabled = g_strcmp0(g_getenv("LATS_AARCH64_SETARMJ"), "1") == 0;
     lata_enabled = g_strcmp0(g_getenv("LATS_AARCH64_LATA"), "1") == 0;
 #endif
     cpu_pc = tcg_global_mem_new_i64(cpu_env,
@@ -1512,6 +1514,26 @@ static void gen_b_cond(DisasContext *s, int cond, TCGLabel *label)
 {
 #ifdef TCG_TARGET_HAS_lata_ir2
     TCGCond cmp = recorded_cmp_cond(s, cond);
+
+    if (setarmj_enabled && s->lbt_flags_insn == s->base.num_insns &&
+        !s->lbt_flags_sf && cond < 14) {
+        TCGv_i64 flag = tcg_temp_new_i64();
+        unsigned int condh = cond;
+        TCGCond br = TCG_COND_NE;
+
+        if (s->lbt_flags_sub) {
+            if (cond == 2 || cond == 3) {
+                condh = cond ^ 1;
+            } else if (cond == 8 || cond == 9) {
+                condh = cond ^ 1;
+                br = TCG_COND_EQ;
+            }
+        }
+        tcg_gen_op3i_i64(INDEX_op_lbt_setarmj, flag,
+                         tcg_constant_i64(0), condh);
+        tcg_gen_brcondi_i64(br, flag, 0, label);
+        return;
+    }
 
     if (cond < 2 && s->result_branch_insn == s->base.num_insns) {
         tcg_gen_brcondi_i64(cond ? TCG_COND_NE : TCG_COND_EQ,
@@ -4103,6 +4125,9 @@ static void gen_add_sub_cc(DisasContext *s, bool sf, bool sub_op, int rd,
                          flags, lhs, rhs, sf);
 
         gen_lbt_set_nzcv(flags, sub_op);
+        s->lbt_flags_insn = s->base.num_insns + 1;
+        s->lbt_flags_sub = sub_op;
+        s->lbt_flags_sf = sf;
         if (sub_op) {
             tcg_gen_sub_i64(result, lhs, rhs);
         } else {
