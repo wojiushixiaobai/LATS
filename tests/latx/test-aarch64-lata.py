@@ -64,7 +64,7 @@ def run_guest(kernel, enabled, thread=None, *, lbt=False, step=False,
         sys.exit(f"{lbt=} {thread=} {ops=} {expected=}")
 
     if vectors:
-        if any(matches.count(op) != (4 if op[0] == "adc" else 13)
+        if any(matches.count(op) != (4 if op[0] == "adc" else 14)
                for op in expected):
             sys.exit(f"{lbt=} unexpected operand coverage: {matches}")
         return
@@ -238,6 +238,11 @@ def build_conditions(path):
 def build_vectors(path):
     edges = [0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff,
              1 << 32, (1 << 63) - 1, 1 << 63, (1 << 64) - 2, (1 << 64) - 1]
+    # Straddle the borrow and signed overflow thresholds of SUBS X.
+    for imm in (1, 4095, 4095 << 12):
+        for base in (0, 1 << 63):
+            edges.extend([base + imm - 1, base + imm])
+    edges = list(dict.fromkeys(edges))
     rng = random.Random(0xA64)
     pairs = list(product(edges, repeat=2))
     pairs.extend((rng.getrandbits(64), rng.getrandbits(64))
@@ -256,12 +261,12 @@ def build_vectors(path):
                 high = (b >> last) & 1
                 for sub in (False, True):
                     for rhs in (b, b << last, high, -high, *extended,
-                                0, 4095, 4095 << 12):
+                                0, 1, 4095, 4095 << 12):
                         values.extend(arithmetic(a, rhs, bits, sub))
                 for sub, carry in product((False, True), (0, 1)):
                     values.extend(arithmetic(a, b, bits, sub, carry))
             msg = f"#{index} {a:016x} {b:016x}\n".encode()
-            out.write(struct.pack("<122Q48s", *values, msg))
+            out.write(struct.pack("<130Q48s", *values, msg))
     return len(pairs)
 
 
@@ -291,7 +296,8 @@ with tempfile.TemporaryDirectory() as directory:
     build_conditions(kernel.with_name("conditions.bin"))
     count = build_vectors(kernel.with_name("nzcv.bin"))
     build_guest(kernel, "lata-nzcv-a64.S")
-    for lbt in (False, True):
-        run_guest(kernel, False, lbt=lbt, vectors=True)
-        print(f"{lbt=} 256 NZCV/condition pairs verified")
-        print(f"{lbt=} {count * 60} arithmetic results and NZCV verified")
+    for lbt, result in product((False, True), repeat=2):
+        run_guest(kernel, False, lbt=lbt, result=result, vectors=True)
+        print(f"{lbt=} {result=} 256 NZCV/condition pairs verified")
+        print(f"{lbt=} {result=} {count * 64} arithmetic results "
+              "and NZCV verified")

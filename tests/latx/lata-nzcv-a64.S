@@ -41,6 +41,7 @@ next:
 	check	\op, \dst, \lhs, w1, uxtw, 4
 	check	\op, \dst, \lhs, w1, sxtw, 0
 	check	\op, \dst, \lhs, #0, lsl, 0
+	check	\op, \dst, \lhs, #1, lsl, 0
 	check	\op, \dst, \lhs, #4095, lsl, 0
 	check	\op, \dst, \lhs, #4095, lsl, 12
 	.endr

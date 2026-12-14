@@ -681,6 +681,29 @@ result_fault:
 	subs	x23, x23, #1
 	b.eq	failed
 	mrs	x19, nzcv
+	/* INT64_MIN - 1 overflows with no borrow. Preserve SP. */
+	mov	x16, sp
+	mov	x17, #0x8000000000000000
+	mov	sp, x17
+	b	result_overflow
+result_overflow:
+	subs	x22, sp, #1
+	b.eq	failed
+	mov	sp, x16
+	b.vc	failed
+	b.cc	failed
+	b.mi	failed
+	/* Zero minus one borrows, and the result aliases the input. */
+	mov	x23, #0
+	b	result_borrow
+result_borrow:
+	subs	x23, x23, #1
+	b.eq	failed
+	b.cs	failed
+	b.vs	failed
+	b.pl	failed
+	adc	x24, xzr, xzr
+	cbnz	x24, failed
 	b	checked
 
 .data
